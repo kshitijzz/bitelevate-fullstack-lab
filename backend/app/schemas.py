@@ -66,3 +66,9 @@ class TaskResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     priority: str
+
+
+class TaskPaginationResponse(BaseModel):
+    items: List[TaskResponse]
+    next_cursor: Optional[str] = None
+    has_more: bool

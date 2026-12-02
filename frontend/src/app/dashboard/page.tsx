@@ -6,6 +6,7 @@ import { Kanban, Plus } from 'lucide-react';
 
 import CreateProjectModal from '@/components/CreateProjectModal';
 import KanbanBoard from '@/components/KanbanBoard';
+import TaskList from '@/components/TaskList';
 
 interface Project {
   id: string;
@@ -37,7 +38,7 @@ export default function FullstackDashboard() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
-  // Fetch all projects from the backend
+  // Fetch projects from the backend.
   const fetchProjects = useCallback(async () => {
     try {
       const response = await fetch(
@@ -55,37 +56,33 @@ export default function FullstackDashboard() {
     }
   }, []);
 
-  // Fetch tasks inserted by seed_data.py
-  const fetchTasks = useCallback(async () => {
-    try {
-      const response = await fetch(
-        'http://localhost:8000/api/v1/tasks'
-      );
-
-      if (!response.ok) {
-        throw new Error('Failed to fetch tasks');
-      }
-
-      const data: Task[] = await response.json();
-      setTasks(data);
-    } catch (error) {
-      console.error('Error fetching tasks:', error);
-    }
-  }, []);
-
-  // Load projects and tasks when dashboard opens
+  // Load projects when dashboard opens.
   useEffect(() => {
     fetchProjects();
-    fetchTasks();
-  }, [fetchProjects, fetchTasks]);
+  }, [fetchProjects]);
 
-  // Check backend API status
+  // Add paginated tasks without duplicates.
+  const handleTasksLoaded = useCallback((newTasks: Task[]) => {
+    setTasks((previousTasks) => {
+      const existingIds = new Set(
+        previousTasks.map((task) => task.id)
+      );
+
+      const uniqueNewTasks = newTasks.filter(
+        (task) => !existingIds.has(task.id)
+      );
+
+      return [...previousTasks, ...uniqueNewTasks];
+    });
+  }, []);
+
+  // Check backend API status.
   useEffect(() => {
     const checkAPI = async () => {
       try {
         const response = await fetch('http://localhost:8000/health');
         setApiStatus(response.ok);
-      } catch (error) {
+      } catch {
         setApiStatus(false);
       }
     };
@@ -93,7 +90,7 @@ export default function FullstackDashboard() {
     checkAPI();
   }, []);
 
-  // Add a temporary frontend task
+  // Add a temporary frontend task.
   function addTask(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
 
@@ -220,6 +217,18 @@ export default function FullstackDashboard() {
           setTasks={setTasks}
         />
 
+        {/* Cursor pagination and infinite scrolling */}
+        <div className="space-y-2">
+          {projects.map((project) => (
+            <TaskList
+              key={project.id}
+              projectId={project.id}
+              projectName={project.name}
+              onTasksLoaded={handleTasksLoaded}
+            />
+          ))}
+        </div>
+
       </main>
 
       {/* Create Project Modal */}
@@ -241,9 +250,25 @@ export default function FullstackDashboard() {
             borderRadius: '9999px',
             fontSize: '12px',
             fontWeight: 600,
-            backgroundColor: apiStatus === true ? '#052e16' : apiStatus === false ? '#450a0a' : '#1e293b',
-            color: apiStatus === true ? '#4ade80' : apiStatus === false ? '#f87171' : '#cbd5e1',
-            border: `1px solid ${apiStatus === true ? '#166534' : apiStatus === false ? '#991b1b' : '#475569'}`,
+            backgroundColor:
+              apiStatus === true
+                ? '#052e16'
+                : apiStatus === false
+                  ? '#450a0a'
+                  : '#1e293b',
+            color:
+              apiStatus === true
+                ? '#4ade80'
+                : apiStatus === false
+                  ? '#f87171'
+                  : '#cbd5e1',
+            border: `1px solid ${
+              apiStatus === true
+                ? '#166534'
+                : apiStatus === false
+                  ? '#991b1b'
+                  : '#475569'
+            }`,
           }}
         >
           <span>●</span>
