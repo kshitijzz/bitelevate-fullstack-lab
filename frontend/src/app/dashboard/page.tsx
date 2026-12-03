@@ -1,4 +1,3 @@
-
 'use client';
 
 import React, { useState, useEffect, useCallback } from 'react';
@@ -7,6 +6,8 @@ import { Kanban, Plus } from 'lucide-react';
 import CreateProjectModal from '@/components/CreateProjectModal';
 import KanbanBoard from '@/components/KanbanBoard';
 import TaskList from '@/components/TaskList';
+
+import type { Task } from '@/types/task';
 
 interface Project {
   id: string;
@@ -17,19 +18,6 @@ interface Project {
   created_at: string;
 }
 
-type TaskStatus = 'TODO' | 'IN_PROGRESS' | 'DONE';
-type TaskPriority = 'HIGH' | 'MEDIUM' | 'LOW';
-
-interface Task {
-  id: string;
-  title: string;
-  status: TaskStatus;
-  project_id: string;
-  priority: TaskPriority;
-  created_at?: string;
-  updated_at?: string;
-}
-
 export default function FullstackDashboard() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [newTaskTitle, setNewTaskTitle] = useState('');
@@ -37,6 +25,10 @@ export default function FullstackDashboard() {
 
   const [projects, setProjects] = useState<Project[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
+
+  // Task creation loading and error states.
+  const [isAddingTask, setIsAddingTask] = useState(false);
+  const [taskError, setTaskError] = useState<string | null>(null);
 
   // Fetch projects from the backend.
   const fetchProjects = useCallback(async () => {
@@ -80,7 +72,10 @@ export default function FullstackDashboard() {
   useEffect(() => {
     const checkAPI = async () => {
       try {
-        const response = await fetch('http://localhost:8000/health');
+        const response = await fetch(
+          'http://localhost:8000/health'
+        );
+
         setApiStatus(response.ok);
       } catch {
         setApiStatus(false);
@@ -90,27 +85,71 @@ export default function FullstackDashboard() {
     checkAPI();
   }, []);
 
-  // Add a temporary frontend task.
-  function addTask(e: React.FormEvent<HTMLFormElement>) {
+  // Create and persist a task in the database.
+  async function addTask(
+    e: React.FormEvent<HTMLFormElement>
+  ) {
     e.preventDefault();
 
-    if (!newTaskTitle.trim()) return;
+    const title = newTaskTitle.trim();
+
+    if (!title || isAddingTask) return;
 
     if (projects.length === 0) {
       alert('Create a project before adding a task.');
       return;
     }
 
-    const newTask: Task = {
-      id: String(Date.now()),
-      title: newTaskTitle,
-      status: 'TODO',
-      project_id: projects[0].id,
-      priority: 'MEDIUM',
-    };
+    setIsAddingTask(true);
+    setTaskError(null);
 
-    setTasks((previousTasks) => [...previousTasks, newTask]);
-    setNewTaskTitle('');
+    try {
+      const response = await fetch(
+        'http://localhost:8000/api/v1/tasks',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            title: title,
+            status: 'TODO',
+            project_id: projects[0].id,
+            priority: 'MEDIUM',
+          }),
+        }
+      );
+
+      if (!response.ok) {
+        throw new Error('Failed to create task');
+      }
+
+      const newTask: Task = await response.json();
+
+      // Prevent duplicate tasks.
+      setTasks((previousTasks) => {
+        if (
+          previousTasks.some(
+            (task) => task.id === newTask.id
+          )
+        ) {
+          return previousTasks;
+        }
+
+        return [...previousTasks, newTask];
+      });
+
+      setNewTaskTitle('');
+
+    } catch (error) {
+      console.error('Error creating task:', error);
+
+      setTaskError(
+        'Could not create task. Please try again.'
+      );
+    } finally {
+      setIsAddingTask(false);
+    }
   }
 
   return (
@@ -189,26 +228,41 @@ export default function FullstackDashboard() {
         </div>
 
         {/* Add Task form */}
-        <form
-          onSubmit={addTask}
-          className="flex gap-3 bg-slate-900 border border-slate-800 p-4 rounded-xl"
-        >
-          <input
-            type="text"
-            placeholder="Add new task title..."
-            value={newTaskTitle}
-            onChange={(e) => setNewTaskTitle(e.target.value)}
-            className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-4 py-2 text-sm text-slate-100 focus:outline-none focus:border-purple-500"
-          />
-
-          <button
-            type="submit"
-            className="bg-purple-600 hover:bg-purple-500 text-white font-semibold px-4 py-2 rounded-lg text-sm flex items-center gap-2 transition"
+        <div className="space-y-2">
+          <form
+            onSubmit={addTask}
+            className="flex gap-3 bg-slate-900 border border-slate-800 p-4 rounded-xl"
           >
-            <Plus className="w-4 h-4" />
-            Add Task
-          </button>
-        </form>
+            <input
+              type="text"
+              placeholder="Add new task title..."
+              value={newTaskTitle}
+              disabled={isAddingTask}
+              onChange={(e) =>
+                setNewTaskTitle(e.target.value)
+              }
+              className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-4 py-2 text-sm text-slate-100 focus:outline-none focus:border-purple-500 disabled:opacity-50"
+            />
+
+            <button
+              type="submit"
+              disabled={
+                isAddingTask || !newTaskTitle.trim()
+              }
+              className="bg-purple-600 hover:bg-purple-500 text-white font-semibold px-4 py-2 rounded-lg text-sm flex items-center gap-2 transition disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <Plus className="w-4 h-4" />
+
+              {isAddingTask ? 'Adding...' : 'Add Task'}
+            </button>
+          </form>
+
+          {taskError && (
+            <p className="text-sm text-red-400" role="alert">
+              {taskError}
+            </p>
+          )}
+        </div>
 
         {/* Kanban Board */}
         <KanbanBoard
@@ -272,6 +326,7 @@ export default function FullstackDashboard() {
           }}
         >
           <span>●</span>
+
           {apiStatus === null
             ? 'Checking API...'
             : apiStatus

@@ -1,4 +1,3 @@
-
 import os
 
 from typing import List, Optional
@@ -7,9 +6,21 @@ from fastapi import FastAPI, Depends, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker, Session
+from sqlalchemy.orm import (
+    sessionmaker,
+    Session,
+    selectinload,
+    joinedload
+)
 
-from app.models import Base, Workspace, Project, Task, TaskStatus
+from app.models import (
+    Base,
+    Workspace,
+    Project,
+    Task,
+    TaskStatus,
+    Subtask,
+)
 
 from app.schemas import (
     WorkspaceCreate,
@@ -20,6 +31,9 @@ from app.schemas import (
     TaskUpdate,
     TaskResponse,
     TaskPaginationResponse,
+    SubtaskCreate,
+    SubtaskUpdate,
+    SubtaskResponse,
 )
 
 
@@ -187,7 +201,9 @@ def list_tasks(
     project_id: Optional[str] = None,
     db: Session = Depends(get_db)
 ):
-    query = db.query(Task)
+    query = db.query(Task).options(
+        selectinload(Task.subtasks)
+    )
 
     if project_id:
         query = query.filter(
@@ -197,7 +213,7 @@ def list_tasks(
     return query.all()
 
 
-# NEW: Cursor-based project task pagination
+# Optimized cursor-based project task pagination
 @app.get(
     "/api/v1/projects/{project_id}/tasks",
     response_model=TaskPaginationResponse
@@ -208,15 +224,21 @@ def list_project_tasks(
     limit: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db)
 ):
-    query = db.query(Task).filter(
-        Task.project_id == project_id
+    # Fetch tasks and their subtasks using joined eager loading.
+    query = (
+        db.query(Task)
+        .options(joinedload(Task.subtasks))
+        .filter(Task.project_id == project_id)
     )
 
+    # Apply cursor filtering.
     if cursor:
         query = query.filter(
             Task.id > cursor
         )
 
+    # Fetch one extra task to determine whether
+    # another page exists.
     tasks = (
         query
         .order_by(Task.id.asc())
@@ -279,3 +301,68 @@ def update_task(
     db.refresh(task)
 
     return task
+
+
+# Create a subtask under an existing task
+@app.post(
+    "/api/v1/tasks/{task_id}/subtasks",
+    response_model=SubtaskResponse
+)
+def create_subtask(
+    task_id: str,
+    subtask_in: SubtaskCreate,
+    db: Session = Depends(get_db)
+):
+    task = (
+        db.query(Task)
+        .filter(Task.id == task_id)
+        .first()
+    )
+
+    if not task:
+        raise HTTPException(
+            status_code=404,
+            detail="Task not found"
+        )
+
+    subtask = Subtask(
+        title=subtask_in.title,
+        task_id=task_id,
+        is_completed=False
+    )
+
+    db.add(subtask)
+    db.commit()
+    db.refresh(subtask)
+
+    return subtask
+
+
+# Update subtask completion status
+@app.patch(
+    "/api/v1/subtasks/{subtask_id}",
+    response_model=SubtaskResponse
+)
+def update_subtask(
+    subtask_id: str,
+    subtask_up: SubtaskUpdate,
+    db: Session = Depends(get_db)
+):
+    subtask = (
+        db.query(Subtask)
+        .filter(Subtask.id == subtask_id)
+        .first()
+    )
+
+    if not subtask:
+        raise HTTPException(
+            status_code=404,
+            detail="Subtask not found"
+        )
+
+    subtask.is_completed = subtask_up.is_completed
+
+    db.commit()
+    db.refresh(subtask)
+
+    return subtask

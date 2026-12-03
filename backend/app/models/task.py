@@ -1,4 +1,3 @@
-
 import enum
 from datetime import datetime, timezone
 
@@ -8,6 +7,7 @@ from sqlalchemy import (
     Text,
     DateTime,
     ForeignKey,
+    Index,
     Enum as SQLEnum
 )
 from sqlalchemy.orm import relationship
@@ -23,6 +23,11 @@ class TaskStatus(str, enum.Enum):
 
 class Task(Base):
     __tablename__ = "tasks"
+
+    # Composite index for efficient cursor pagination
+    __table_args__ = (
+        Index("ix_tasks_project_id_id", "project_id", "id"),
+    )
 
     id = Column(String, primary_key=True, default=generate_uuid)
     title = Column(String(255), nullable=False)
@@ -69,6 +74,23 @@ class Task(Base):
         nullable=False
     )
 
-    project = relationship("Project", back_populates="tasks")
-    task_list = relationship("TaskList", back_populates="tasks")
-    assignee = relationship("User", back_populates="assigned_tasks")
+    project = relationship(
+        "Project",
+        back_populates="tasks"
+    )
+
+    task_list = relationship(
+        "TaskList",
+        back_populates="tasks"
+    )
+
+    assignee = relationship(
+        "User",
+        back_populates="assigned_tasks"
+    )
+
+    subtasks = relationship(
+        "Subtask",
+        back_populates="task",
+        cascade="all, delete-orphan"
+    )

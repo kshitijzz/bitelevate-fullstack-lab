@@ -1,22 +1,12 @@
-
 'use client';
 
 import { useState, useRef } from 'react';
 import type { Dispatch, DragEvent, SetStateAction } from 'react';
+
+import type { Task, TaskStatus, Subtask } from '@/types/task';
+
 import TaskCard from './TaskCard';
-
-type TaskStatus = 'TODO' | 'IN_PROGRESS' | 'DONE';
-type TaskPriority = 'HIGH' | 'MEDIUM' | 'LOW';
-
-interface Task {
-  id: string;
-  title: string;
-  status: TaskStatus;
-  project_id: string;
-  priority: TaskPriority;
-  created_at?: string;
-  updated_at?: string;
-}
+import TaskModal from './TaskModal';
 
 interface Project {
   id: string;
@@ -56,14 +46,51 @@ export default function KanbanBoard({
   projects,
   setTasks,
 }: KanbanBoardProps) {
-  const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
-  const [recentlyMovedTaskId, setRecentlyMovedTaskId] = useState<string | null>(null);
+  const [draggedTaskId, setDraggedTaskId] =
+    useState<string | null>(null);
+
+  const [recentlyMovedTaskId, setRecentlyMovedTaskId] =
+    useState<string | null>(null);
+
+  const [selectedTaskId, setSelectedTaskId] =
+    useState<string | null>(null);
+
+  // Always use the latest task from React state.
+  const selectedTask = tasks.find(
+    (task) => task.id === selectedTaskId
+  );
 
   // Track the latest request for each task.
   const requestVersions = useRef(new Map<string, number>());
 
-  // Keep the original task state for rollback.
-  const rollbackCache = useRef(new Map<string, Task>());
+  // Store previous status for rollback.
+  const rollbackCache = useRef(new Map<string, TaskStatus>());
+
+  // Update or insert a subtask in the parent task.
+  function handleSubtaskUpdated(updatedSubtask: Subtask) {
+    setTasks((previousTasks) =>
+      previousTasks.map((task) => {
+        if (task.id !== updatedSubtask.task_id) {
+          return task;
+        }
+
+        const exists = task.subtasks.some(
+          (subtask) => subtask.id === updatedSubtask.id
+        );
+
+        return {
+          ...task,
+          subtasks: exists
+            ? task.subtasks.map((subtask) =>
+                subtask.id === updatedSubtask.id
+                  ? updatedSubtask
+                  : subtask
+              )
+            : [...task.subtasks, updatedSubtask],
+        };
+      })
+    );
+  }
 
   function handleDragStart(
     event: DragEvent<HTMLDivElement>,
@@ -97,19 +124,16 @@ export default function KanbanBoard({
       return;
     }
 
-    // Save the state before moving the card.
-    const previousTask = { ...task };
-
     // Assign a new request version.
     const requestVersion =
       (requestVersions.current.get(taskId) ?? 0) + 1;
 
     requestVersions.current.set(taskId, requestVersion);
 
-    rollbackCache.current.set(taskId, previousTask);
+    // Save only the previous status.
+    rollbackCache.current.set(taskId, task.status);
 
-    // OPTIMISTIC UPDATE:
-    // Move the card immediately without waiting for the API.
+    // Optimistic status update.
     setTasks((previousTasks) =>
       previousTasks.map((item) =>
         item.id === taskId
@@ -126,9 +150,6 @@ export default function KanbanBoard({
         currentId === taskId ? null : currentId
       );
     }, 500);
-
-    // Skip temporary tasks that don't exist in the database.
-    if (!task.created_at) return;
 
     try {
       const response = await fetch(
@@ -150,7 +171,7 @@ export default function KanbanBoard({
 
       const updatedTask: Task = await response.json();
 
-      // Ignore responses belonging to older drag requests.
+      // Ignore older drag requests.
       if (
         requestVersions.current.get(taskId) !== requestVersion
       ) {
@@ -161,10 +182,11 @@ export default function KanbanBoard({
       const updatedAt = updatedTask.updated_at;
 
       if (typeof updatedAt !== 'string') {
-         throw new Error('Missing or invalid updated_at in API response');
+        throw new Error(
+          'Missing or invalid updated_at in API response'
+        );
       }
 
-      // Compare the server timestamp with the latest active state.
       setTasks((previousTasks) =>
         previousTasks.map((item) => {
           if (item.id !== taskId) return item;
@@ -172,13 +194,18 @@ export default function KanbanBoard({
           if (
             item.updated_at &&
             new Date(updatedAt).getTime() <
-            new Date(item.updated_at).getTime()
+              new Date(item.updated_at).getTime()
           ) {
             console.log('Ignoring stale timestamp:', taskId);
             return item;
           }
 
-          return { ...item, ...updatedTask };
+          // Update status without overwriting checklist data.
+          return {
+            ...item,
+            status: updatedTask.status,
+            updated_at: updatedAt,
+          };
         })
       );
 
@@ -191,12 +218,15 @@ export default function KanbanBoard({
       if (
         requestVersions.current.get(taskId) === requestVersion
       ) {
-        const cachedTask = rollbackCache.current.get(taskId);
+        const previousStatus =
+          rollbackCache.current.get(taskId);
 
-        if (cachedTask) {
+        if (previousStatus) {
           setTasks((previousTasks) =>
             previousTasks.map((item) =>
-              item.id === taskId ? cachedTask : item
+              item.id === taskId
+                ? { ...item, status: previousStatus }
+                : item
             )
           );
         }
@@ -207,67 +237,91 @@ export default function KanbanBoard({
   }
 
   function getProjectName(projectId: string) {
-    return projects.find((project) => project.id === projectId)?.name
-      ?? 'Unknown project';
+    return (
+      projects.find((project) => project.id === projectId)?.name
+      ?? 'Unknown project'
+    );
   }
 
   return (
-    <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-      {columns.map((column) => {
-        const columnTasks = tasks.filter(
-          (task) => task.status === column.status
-        );
+    <>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+        {columns.map((column) => {
+          const columnTasks = tasks.filter(
+            (task) => task.status === column.status
+          );
 
-        return (
-          <div
-            key={column.status}
-            onDragOver={handleDragOver}
-            onDrop={(event) => handleDrop(event, column.status)}
-            className="min-h-64 bg-slate-900/80 border border-slate-800 rounded-xl p-4 transition-colors hover:border-purple-500/40"
-          >
-            <div className="flex items-center justify-between mb-4 border-b border-slate-800 pb-2">
-              <h3 className={`font-semibold text-sm ${column.color}`}>
-                {column.title} ({columnTasks.length})
-              </h3>
-            </div>
-
-            <div className="space-y-3 min-h-40">
-              {columnTasks.map((task) => (
-                <div
-                  key={task.id}
-                  draggable
-                  onDragStart={(event) =>
-                    handleDragStart(event, task.id)
-                  }
-                  onDragEnd={() => setDraggedTaskId(null)}
-                  className={`cursor-grab active:cursor-grabbing transition-all duration-300 ${
-                    draggedTaskId === task.id
-                      ? 'opacity-40 scale-95'
-                      : ''
-                  } ${
-                    recentlyMovedTaskId === task.id
-                      ? 'animate-pulse'
-                      : ''
-                  }`}
+          return (
+            <div
+              key={column.status}
+              onDragOver={handleDragOver}
+              onDrop={(event) =>
+                handleDrop(event, column.status)
+              }
+              className="min-h-64 bg-slate-900/80 border border-slate-800 rounded-xl p-4 transition-colors hover:border-purple-500/40"
+            >
+              <div className="flex items-center justify-between mb-4 border-b border-slate-800 pb-2">
+                <h3
+                  className={`font-semibold text-sm ${column.color}`}
                 >
-                  <TaskCard
-                    title={task.title}
-                    project={getProjectName(task.project_id)}
-                    priority={task.priority}
-                    status={task.status}
-                  />
-                </div>
-              ))}
+                  {column.title} ({columnTasks.length})
+                </h3>
+              </div>
 
-              {columnTasks.length === 0 && (
-                <p className="text-xs text-slate-600 text-center py-8 border border-dashed border-slate-800 rounded-lg">
-                  Drop tasks here
-                </p>
-              )}
+              <div className="space-y-3 min-h-40">
+                {columnTasks.map((task) => (
+                  <div
+                    key={task.id}
+                    draggable
+                    onDragStart={(event) =>
+                      handleDragStart(event, task.id)
+                    }
+                    onDragEnd={() =>
+                      setDraggedTaskId(null)
+                    }
+                    className={`cursor-grab active:cursor-grabbing transition-all duration-300 ${
+                      draggedTaskId === task.id
+                        ? 'opacity-40 scale-95'
+                        : ''
+                    } ${
+                      recentlyMovedTaskId === task.id
+                        ? 'animate-pulse'
+                        : ''
+                    }`}
+                  >
+                    <TaskCard
+                      title={task.title}
+                      project={getProjectName(task.project_id)}
+                      priority={task.priority}
+                      status={task.status}
+                      subtasks={task.subtasks}
+                      onClick={() =>
+                        setSelectedTaskId(task.id)
+                      }
+                    />
+                  </div>
+                ))}
+
+                {columnTasks.length === 0 && (
+                  <p className="text-xs text-slate-600 text-center py-8 border border-dashed border-slate-800 rounded-lg">
+                    Drop tasks here
+                  </p>
+                )}
+              </div>
             </div>
-          </div>
-        );
-      })}
-    </div>
+          );
+        })}
+      </div>
+
+      {/* Task checklist modal */}
+      {selectedTask && (
+        <TaskModal
+          key={selectedTask.id}
+          task={selectedTask}
+          onClose={() => setSelectedTaskId(null)}
+          onSubtaskUpdated={handleSubtaskUpdated}
+        />
+      )}
+    </>
   );
 }

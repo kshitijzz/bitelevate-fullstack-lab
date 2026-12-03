@@ -1,23 +1,16 @@
-
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 
-interface Task {
-  id: string;
-  title: string;
-  status: 'TODO' | 'IN_PROGRESS' | 'DONE';
-  project_id: string;
-  priority: 'HIGH' | 'MEDIUM' | 'LOW';
-  created_at?: string;
-  updated_at?: string;
-}
-
-interface TaskPaginationResponse {
-  items: Task[];
-  next_cursor: string | null;
-  has_more: boolean;
-}
+import type {
+  Task,
+  TaskPaginationResponse,
+} from '@/types/task';
 
 interface TaskListProps {
   projectId: string;
@@ -30,26 +23,30 @@ export default function TaskList({
   projectName,
   onTasksLoaded,
 }: TaskListProps) {
-  const [cursor, setCursor] = useState<string | null>(null);
   const [hasMore, setHasMore] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
+
   const loadingRef = useRef(false);
+  const cursorRef = useRef<string | null>(null);
+  const hasMoreRef = useRef(true);
 
   const loadNextPage = useCallback(async () => {
-    if (loadingRef.current || !hasMore) return;
+    if (loadingRef.current || !hasMoreRef.current) return;
 
     loadingRef.current = true;
     setLoading(true);
     setError(null);
 
     try {
-      const params = new URLSearchParams({ limit: '20' });
+      const params = new URLSearchParams({
+        limit: '20',
+      });
 
-      if (cursor) {
-        params.set('cursor', cursor);
+      if (cursorRef.current) {
+        params.set('cursor', cursorRef.current);
       }
 
       const response = await fetch(
@@ -60,11 +57,16 @@ export default function TaskList({
         throw new Error('Failed to load tasks');
       }
 
-      const data: TaskPaginationResponse = await response.json();
+      const data: TaskPaginationResponse =
+        await response.json();
 
       onTasksLoaded(data.items);
-      setCursor(data.next_cursor);
+
+      cursorRef.current = data.next_cursor;
+      hasMoreRef.current = data.has_more;
+
       setHasMore(data.has_more);
+
     } catch (err) {
       console.error('Pagination error:', err);
       setError('Could not load tasks.');
@@ -72,18 +74,20 @@ export default function TaskList({
       loadingRef.current = false;
       setLoading(false);
     }
-  }, [projectId, cursor, hasMore, onTasksLoaded]);
+  }, [projectId, onTasksLoaded]);
 
-  // Load the first page when this project is mounted.
+  // Load the first page when the component mounts.
   useEffect(() => {
     loadNextPage();
   }, [loadNextPage]);
 
-  // Load another page when the sentinel approaches the viewport.
+  // Load additional pages near the viewport.
   useEffect(() => {
     const sentinel = sentinelRef.current;
 
-    if (!sentinel || !hasMore) return;
+    if (!sentinel || !hasMore || loading || error) {
+      return;
+    }
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -101,10 +105,11 @@ export default function TaskList({
     observer.observe(sentinel);
 
     return () => observer.disconnect();
-  }, [loadNextPage, hasMore]);
+  }, [loadNextPage, hasMore, loading, error]);
 
   return (
     <div ref={sentinelRef} className="py-3 text-center">
+
       {loading && (
         <p className="text-sm text-slate-400">
           Loading more tasks for {projectName}...
@@ -125,6 +130,7 @@ export default function TaskList({
           All tasks loaded for {projectName}.
         </p>
       )}
+
     </div>
   );
 }
