@@ -1,9 +1,9 @@
 'use client';
 
-import { useState, useRef } from 'react';
+import { useRef, useState } from 'react';
 import type { Dispatch, DragEvent, SetStateAction } from 'react';
 
-import type { Task, TaskStatus, Subtask } from '@/types/task';
+import type { Subtask, Task, TaskStatus } from '@/types/task';
 
 import TaskCard from './TaskCard';
 import TaskModal from './TaskModal';
@@ -17,6 +17,7 @@ interface KanbanBoardProps {
   tasks: Task[];
   projects: Project[];
   setTasks: Dispatch<SetStateAction<Task[]>>;
+  onDeleteTask: (task: Task) => Promise<void>;
 }
 
 const columns: {
@@ -45,28 +46,19 @@ export default function KanbanBoard({
   tasks,
   projects,
   setTasks,
+  onDeleteTask,
 }: KanbanBoardProps) {
-  const [draggedTaskId, setDraggedTaskId] =
-    useState<string | null>(null);
-
-  const [recentlyMovedTaskId, setRecentlyMovedTaskId] =
-    useState<string | null>(null);
-
-  const [selectedTaskId, setSelectedTaskId] =
-    useState<string | null>(null);
-
-  // Always use the latest task from React state.
-  const selectedTask = tasks.find(
-    (task) => task.id === selectedTaskId
+  const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
+  const [recentlyMovedTaskId, setRecentlyMovedTaskId] = useState<string | null>(
+    null
   );
+  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
 
-  // Track the latest request for each task.
+  const selectedTask = tasks.find((task) => task.id === selectedTaskId);
+
   const requestVersions = useRef(new Map<string, number>());
-
-  // Store previous status for rollback.
   const rollbackCache = useRef(new Map<string, TaskStatus>());
 
-  // Update or insert a subtask in the parent task.
   function handleSubtaskUpdated(updatedSubtask: Subtask) {
     setTasks((previousTasks) =>
       previousTasks.map((task) => {
@@ -82,9 +74,7 @@ export default function KanbanBoard({
           ...task,
           subtasks: exists
             ? task.subtasks.map((subtask) =>
-                subtask.id === updatedSubtask.id
-                  ? updatedSubtask
-                  : subtask
+                subtask.id === updatedSubtask.id ? updatedSubtask : subtask
               )
             : [...task.subtasks, updatedSubtask],
         };
@@ -92,10 +82,7 @@ export default function KanbanBoard({
     );
   }
 
-  function handleDragStart(
-    event: DragEvent<HTMLDivElement>,
-    taskId: string
-  ) {
+  function handleDragStart(event: DragEvent<HTMLDivElement>, taskId: string) {
     setDraggedTaskId(taskId);
     event.dataTransfer.setData('text/plain', taskId);
     event.dataTransfer.effectAllowed = 'move';
@@ -124,21 +111,14 @@ export default function KanbanBoard({
       return;
     }
 
-    // Assign a new request version.
-    const requestVersion =
-      (requestVersions.current.get(taskId) ?? 0) + 1;
+    const requestVersion = (requestVersions.current.get(taskId) ?? 0) + 1;
 
     requestVersions.current.set(taskId, requestVersion);
-
-    // Save only the previous status.
     rollbackCache.current.set(taskId, task.status);
 
-    // Optimistic status update.
     setTasks((previousTasks) =>
       previousTasks.map((item) =>
-        item.id === taskId
-          ? { ...item, status: newStatus }
-          : item
+        item.id === taskId ? { ...item, status: newStatus } : item
       )
     );
 
@@ -171,10 +151,7 @@ export default function KanbanBoard({
 
       const updatedTask: Task = await response.json();
 
-      // Ignore older drag requests.
-      if (
-        requestVersions.current.get(taskId) !== requestVersion
-      ) {
+      if (requestVersions.current.get(taskId) !== requestVersion) {
         console.log('Ignoring outdated task response:', taskId);
         return;
       }
@@ -182,9 +159,7 @@ export default function KanbanBoard({
       const updatedAt = updatedTask.updated_at;
 
       if (typeof updatedAt !== 'string') {
-        throw new Error(
-          'Missing or invalid updated_at in API response'
-        );
+        throw new Error('Missing or invalid updated_at in API response');
       }
 
       setTasks((previousTasks) =>
@@ -200,7 +175,6 @@ export default function KanbanBoard({
             return item;
           }
 
-          // Update status without overwriting checklist data.
           return {
             ...item,
             status: updatedTask.status,
@@ -210,23 +184,16 @@ export default function KanbanBoard({
       );
 
       rollbackCache.current.delete(taskId);
-
     } catch (error) {
       console.error('Task update failed:', error);
 
-      // Rollback only if no newer drag has happened.
-      if (
-        requestVersions.current.get(taskId) === requestVersion
-      ) {
-        const previousStatus =
-          rollbackCache.current.get(taskId);
+      if (requestVersions.current.get(taskId) === requestVersion) {
+        const previousStatus = rollbackCache.current.get(taskId);
 
         if (previousStatus) {
           setTasks((previousTasks) =>
             previousTasks.map((item) =>
-              item.id === taskId
-                ? { ...item, status: previousStatus }
-                : item
+              item.id === taskId ? { ...item, status: previousStatus } : item
             )
           );
         }
@@ -238,8 +205,8 @@ export default function KanbanBoard({
 
   function getProjectName(projectId: string) {
     return (
-      projects.find((project) => project.id === projectId)?.name
-      ?? 'Unknown project'
+      projects.find((project) => project.id === projectId)?.name ??
+      'Unknown project'
     );
   }
 
@@ -255,50 +222,46 @@ export default function KanbanBoard({
             <div
               key={column.status}
               onDragOver={handleDragOver}
-              onDrop={(event) =>
-                handleDrop(event, column.status)
-              }
+              onDrop={(event) => handleDrop(event, column.status)}
               className="min-h-64 bg-slate-900/80 border border-slate-800 rounded-xl p-4 transition-colors hover:border-purple-500/40"
             >
               <div className="flex items-center justify-between mb-4 border-b border-slate-800 pb-2">
-                <h3
-                  className={`font-semibold text-sm ${column.color}`}
-                >
+                <h3 className={`font-semibold text-sm ${column.color}`}>
                   {column.title} ({columnTasks.length})
                 </h3>
               </div>
 
               <div className="space-y-3 min-h-40">
                 {columnTasks.map((task) => (
-                  <div
-                    key={task.id}
-                    draggable
-                    onDragStart={(event) =>
-                      handleDragStart(event, task.id)
-                    }
-                    onDragEnd={() =>
-                      setDraggedTaskId(null)
-                    }
-                    className={`cursor-grab active:cursor-grabbing transition-all duration-300 ${
-                      draggedTaskId === task.id
-                        ? 'opacity-40 scale-95'
-                        : ''
-                    } ${
-                      recentlyMovedTaskId === task.id
-                        ? 'animate-pulse'
-                        : ''
-                    }`}
-                  >
-                    <TaskCard
-                      title={task.title}
-                      project={getProjectName(task.project_id)}
-                      priority={task.priority}
-                      status={task.status}
-                      subtasks={task.subtasks}
-                      onClick={() =>
-                        setSelectedTaskId(task.id)
-                      }
-                    />
+                  <div key={task.id}>
+                    <div
+                      draggable
+                      onDragStart={(event) => handleDragStart(event, task.id)}
+                      onDragEnd={() => setDraggedTaskId(null)}
+                      className={`cursor-grab active:cursor-grabbing transition-all duration-300 ${
+                        draggedTaskId === task.id ? 'opacity-40 scale-95' : ''
+                      } ${
+                        recentlyMovedTaskId === task.id ? 'animate-pulse' : ''
+                      }`}
+                    >
+                      <TaskCard
+                        title={task.title}
+                        project={getProjectName(task.project_id)}
+                        priority={task.priority}
+                        status={task.status}
+                        subtasks={task.subtasks}
+                        onClick={() => setSelectedTaskId(task.id)}
+                      />
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => void onDeleteTask(task)}
+                      aria-label={`Delete ${task.title}`}
+                      className="mt-1 rounded px-3 py-1 text-xs font-medium text-red-400 hover:bg-red-950 hover:text-red-300 focus-visible:outline focus-visible:outline-red-400"
+                    >
+                      Delete
+                    </button>
                   </div>
                 ))}
 
@@ -313,7 +276,6 @@ export default function KanbanBoard({
         })}
       </div>
 
-      {/* Task checklist modal */}
       {selectedTask && (
         <TaskModal
           key={selectedTask.id}

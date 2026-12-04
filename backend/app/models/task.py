@@ -74,6 +74,8 @@ class Task(Base):
         nullable=False
     )
 
+    deleted_at = Column(DateTime, nullable=True)
+
     project = relationship(
         "Project",
         back_populates="tasks"
