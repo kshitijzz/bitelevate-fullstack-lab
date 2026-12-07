@@ -1,4 +1,11 @@
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    field_validator,
+    EmailStr,
+    SecretStr,
+)
 from typing import Optional, List
 from datetime import datetime
 from app.models import TaskStatus
@@ -115,3 +122,72 @@ class TaskPaginationResponse(BaseModel):
     items: List[TaskResponse]
     next_cursor: Optional[str] = None
     has_more: bool
+
+
+# User registration schema
+class UserRegister(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    email: EmailStr
+    password: SecretStr
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def validate_name(cls, value):
+        if isinstance(value, str):
+            return value.strip()
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value):
+        email = value.lower()
+
+        if len(email) > 255:
+            raise ValueError("Email is too long")
+
+        return email
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value):
+        password = value.get_secret_value()
+
+        if len(password) < 8:
+            raise ValueError(
+                "Password must contain at least 8 characters"
+            )
+
+        if len(password.encode("utf-8")) > 72:
+            raise ValueError(
+                "Password must not exceed 72 bytes"
+            )
+
+        if "\x00" in password:
+            raise ValueError(
+                "Password must not contain null characters"
+            )
+
+        if not any(char.isdigit() for char in password):
+            raise ValueError(
+                "Password must contain at least one number"
+            )
+
+        if not any(
+            not char.isalnum() and not char.isspace()
+            for char in password
+        ):
+            raise ValueError(
+                "Password must contain at least one symbol"
+            )
+
+        return value
+
+
+# Safe user response schema
+class UserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    email: EmailStr
+    created_at: datetime

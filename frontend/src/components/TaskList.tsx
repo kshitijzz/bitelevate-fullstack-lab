@@ -1,16 +1,8 @@
 'use client';
 
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-} from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
-import type {
-  Task,
-  TaskPaginationResponse,
-} from '@/types/task';
+import type { Task, TaskPaginationResponse } from '@/types/task';
 
 interface TaskListProps {
   projectId: string;
@@ -28,7 +20,6 @@ export default function TaskList({
   const [error, setError] = useState<string | null>(null);
 
   const sentinelRef = useRef<HTMLDivElement | null>(null);
-
   const loadingRef = useRef(false);
   const cursorRef = useRef<string | null>(null);
   const hasMoreRef = useRef(true);
@@ -41,9 +32,7 @@ export default function TaskList({
     setError(null);
 
     try {
-      const params = new URLSearchParams({
-        limit: '20',
-      });
+      const params = new URLSearchParams({ limit: '20' });
 
       if (cursorRef.current) {
         params.set('cursor', cursorRef.current);
@@ -57,16 +46,13 @@ export default function TaskList({
         throw new Error('Failed to load tasks');
       }
 
-      const data: TaskPaginationResponse =
-        await response.json();
+      const data: TaskPaginationResponse = await response.json();
 
       onTasksLoaded(data.items);
 
       cursorRef.current = data.next_cursor;
       hasMoreRef.current = data.has_more;
-
       setHasMore(data.has_more);
-
     } catch (err) {
       console.error('Pagination error:', err);
       setError('Could not load tasks.');
@@ -76,18 +62,14 @@ export default function TaskList({
     }
   }, [projectId, onTasksLoaded]);
 
-  // Load the first page when the component mounts.
   useEffect(() => {
     loadNextPage();
   }, [loadNextPage]);
 
-  // Load additional pages near the viewport.
   useEffect(() => {
     const sentinel = sentinelRef.current;
 
-    if (!sentinel || !hasMore || loading || error) {
-      return;
-    }
+    if (!sentinel || !hasMore || loading || error) return;
 
     const observer = new IntersectionObserver(
       (entries) => {
@@ -109,7 +91,6 @@ export default function TaskList({
 
   return (
     <div ref={sentinelRef} className="py-3 text-center">
-
       {loading && (
         <p className="text-sm text-slate-400">
           Loading more tasks for {projectName}...
@@ -118,6 +99,7 @@ export default function TaskList({
 
       {error && (
         <button
+          type="button"
           onClick={loadNextPage}
           className="text-sm text-red-400 hover:text-red-300"
         >
@@ -130,7 +112,6 @@ export default function TaskList({
           All tasks loaded for {projectName}.
         </p>
       )}
-
     </div>
   );
 }

@@ -1,11 +1,17 @@
-import os
+
 from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Response
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import create_engine
-from sqlalchemy.orm import Session, joinedload, selectinload, sessionmaker
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from fastapi.exception_handlers import request_validation_exception_handler
+
+from sqlalchemy.orm import Session, joinedload, selectinload
+
+from app.database import engine, SessionLocal, get_db
+from app.api.v1.endpoints.auth import router as auth_router
 
 from app.models import Base, Project, Subtask, Task, Workspace
 from app.schemas import (
@@ -23,23 +29,7 @@ from app.schemas import (
 )
 
 
-# Database configuration
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./sprintpulse.db")
-
-connect_args = (
-    {"check_same_thread": False}
-    if DATABASE_URL.startswith("sqlite")
-    else {}
-)
-
-engine = create_engine(DATABASE_URL, connect_args=connect_args, echo=False)
-
-SessionLocal = sessionmaker(
-    autocommit=False,
-    autoflush=False,
-    bind=engine,
-)
-
+# Initialize database tables
 Base.metadata.create_all(bind=engine)
 
 
@@ -49,6 +39,8 @@ app = FastAPI(
     openapi_url="/api/v1/openapi.json",
 )
 
+
+# CORS configuration
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -58,14 +50,39 @@ app.add_middleware(
 )
 
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
+# Authentication router
+app.include_router(auth_router)
 
 
+# Secure registration validation error handling
+@app.exception_handler(RequestValidationError)
+async def validation_exception_handler(request, exc):
+    if request.url.path.rstrip("/") == "/api/v1/auth/register":
+        errors = [
+            {
+                "loc": error["loc"],
+                "msg": (
+                    error["msg"]
+                    if tuple(error["loc"]) == ("body", "password")
+                    else "Invalid registration input"
+                ),
+                "type": error["type"],
+            }
+            for error in exc.errors()
+        ]
+
+        return JSONResponse(
+            status_code=422,
+            content={"detail": errors},
+        )
+
+    return await request_validation_exception_handler(
+        request,
+        exc,
+    )
+
+
+# Health check
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "SprintPulse SaaS API"}
@@ -147,6 +164,7 @@ def list_tasks(
     return query.all()
 
 
+# Cursor-based pagination
 @app.get(
     "/api/v1/projects/{project_id}/tasks",
     response_model=TaskPaginationResponse,
@@ -181,6 +199,7 @@ def list_project_tasks(
     )
 
 
+# Update task
 @app.patch("/api/v1/tasks/{task_id}", response_model=TaskResponse)
 def update_task(
     task_id: str,
@@ -213,6 +232,7 @@ def update_task(
     return task
 
 
+# Soft delete task
 @app.delete("/api/v1/tasks/{task_id}", status_code=204)
 def delete_task(task_id: str, db: Session = Depends(get_db)):
     task = db.get(Task, task_id)
@@ -227,6 +247,7 @@ def delete_task(task_id: str, db: Session = Depends(get_db)):
     return Response(status_code=204)
 
 
+# Restore soft-deleted task
 @app.post("/api/v1/tasks/{task_id}/restore", response_model=TaskResponse)
 def restore_task(task_id: str, db: Session = Depends(get_db)):
     task = db.get(Task, task_id)

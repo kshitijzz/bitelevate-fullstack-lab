@@ -33,17 +33,9 @@ export default function TaskCard({
     DONE: 'opacity-80',
   };
 
-  // Calculate checklist progress.
   const total = subtasks.length;
-
-  const completed = subtasks.filter(
-    (subtask) => subtask.is_completed
-  ).length;
-
-  const progress =
-    total > 0
-      ? Math.round((completed / total) * 100)
-      : 0;
+  const completed = subtasks.filter((subtask) => subtask.is_completed).length;
+  const progress = total > 0 ? Math.round((completed / total) * 100) : 0;
 
   return (
     <div
@@ -54,9 +46,7 @@ export default function TaskCard({
       <div className="flex items-start justify-between gap-3">
         <p
           className={`font-medium ${
-            status === 'DONE'
-              ? 'line-through text-slate-400'
-              : ''
+            status === 'DONE' ? 'line-through text-slate-400' : ''
           }`}
         >
           {title}
@@ -64,25 +54,20 @@ export default function TaskCard({
 
         <span
           className={`shrink-0 text-xs px-2 py-1 rounded-md border ${
-            priorityStyles[priority] ??
-            priorityStyles.MEDIUM
+            priorityStyles[priority] ?? priorityStyles.MEDIUM
           }`}
         >
           {priority}
         </span>
       </div>
 
-      <span className="text-xs text-slate-500 mt-2 block">
-        {project}
-      </span>
+      <span className="text-xs text-slate-500 mt-2 block">{project}</span>
 
-      {/* Subtask progress */}
       {total > 0 && (
         <div className="mt-4 space-y-2">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span className="flex items-center gap-1">
               <ListChecks className="w-4 h-4" />
-
               {completed}/{total} completed
             </span>
 
@@ -99,29 +84,21 @@ export default function TaskCard({
           >
             <div
               className={`h-full rounded-full transition-all duration-300 ${
-                progress === 100
-                  ? 'bg-emerald-500'
-                  : 'bg-purple-500'
+                progress === 100 ? 'bg-emerald-500' : 'bg-purple-500'
               }`}
-              style={{
-                width: `${progress}%`,
-              }}
+              style={{ width: `${progress}%` }}
             />
           </div>
         </div>
       )}
 
-      {/* Open checklist */}
       <button
         type="button"
         onClick={onClick}
         className="mt-3 flex items-center gap-2 text-xs font-medium text-purple-400 hover:text-purple-300"
       >
         <ListChecks className="w-4 h-4" />
-
-        {total === 0
-          ? 'Add checklist'
-          : 'View checklist'}
+        {total === 0 ? 'Add checklist' : 'View checklist'}
       </button>
     </div>
   );
