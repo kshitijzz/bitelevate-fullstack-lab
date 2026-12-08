@@ -1,19 +1,42 @@
+import os
 
 from datetime import datetime, timezone
 from typing import List, Optional
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Response
+from fastapi import (
+    Depends,
+    FastAPI,
+    HTTPException,
+    Query,
+    Response,
+)
+
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exception_handlers import (
+    request_validation_exception_handler,
+)
 
-from sqlalchemy.orm import Session, joinedload, selectinload
+from sqlalchemy.orm import (
+    Session,
+    joinedload,
+    selectinload,
+)
 
 from app.database import engine, SessionLocal, get_db
 from app.api.v1.endpoints.auth import router as auth_router
 
-from app.models import Base, Project, Subtask, Task, Workspace
+from app.models import (
+    Base,
+    Project,
+    Subtask,
+    Task,
+    Workspace,
+)
+
+from app.models.refresh_token import RefreshToken
+
 from app.schemas import (
     ProjectCreate,
     ProjectResponse,
@@ -41,9 +64,18 @@ app = FastAPI(
 
 
 # CORS configuration
+allowed_origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "FRONTEND_ORIGINS",
+        "http://localhost:3000,http://127.0.0.1:3000",
+    ).split(",")
+    if origin.strip()
+]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -54,17 +86,27 @@ app.add_middleware(
 app.include_router(auth_router)
 
 
-# Secure registration validation error handling
+# Secure authentication validation error handling
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request, exc):
-    if request.url.path.rstrip("/") == "/api/v1/auth/register":
+    path = request.url.path.rstrip("/")
+
+    if path in (
+        "/api/v1/auth/register",
+        "/api/v1/auth/login",
+        "/api/v1/auth/refresh",
+    ):
         errors = [
             {
                 "loc": error["loc"],
                 "msg": (
                     error["msg"]
-                    if tuple(error["loc"]) == ("body", "password")
-                    else "Invalid registration input"
+                    if (
+                        path == "/api/v1/auth/register"
+                        and tuple(error["loc"])
+                        == ("body", "password")
+                    )
+                    else "Invalid authentication input"
                 ),
                 "type": error["type"],
             }
@@ -85,40 +127,70 @@ async def validation_exception_handler(request, exc):
 # Health check
 @app.get("/health")
 def health():
-    return {"status": "ok", "service": "SprintPulse SaaS API"}
+    return {
+        "status": "ok",
+        "service": "SprintPulse SaaS API",
+    }
 
 
 # Workspaces
-@app.post("/api/v1/workspaces", response_model=WorkspaceResponse)
-def create_workspace(ws: WorkspaceCreate, db: Session = Depends(get_db)):
-    workspace = Workspace(name=ws.name, slug=ws.slug)
+@app.post(
+    "/api/v1/workspaces",
+    response_model=WorkspaceResponse,
+)
+def create_workspace(
+    ws: WorkspaceCreate,
+    db: Session = Depends(get_db),
+):
+    workspace = Workspace(
+        name=ws.name,
+        slug=ws.slug,
+    )
+
     db.add(workspace)
     db.commit()
     db.refresh(workspace)
+
     return workspace
 
 
-@app.get("/api/v1/workspaces", response_model=List[WorkspaceResponse])
-def list_workspaces(db: Session = Depends(get_db)):
+@app.get(
+    "/api/v1/workspaces",
+    response_model=List[WorkspaceResponse],
+)
+def list_workspaces(
+    db: Session = Depends(get_db),
+):
     return db.query(Workspace).all()
 
 
 # Projects
-@app.post("/api/v1/projects", response_model=ProjectResponse)
-def create_project(proj: ProjectCreate, db: Session = Depends(get_db)):
+@app.post(
+    "/api/v1/projects",
+    response_model=ProjectResponse,
+)
+def create_project(
+    proj: ProjectCreate,
+    db: Session = Depends(get_db),
+):
     project = Project(
         name=proj.name,
         client_name=proj.client_name,
         description=proj.description,
         workspace_id=proj.workspace_id,
     )
+
     db.add(project)
     db.commit()
     db.refresh(project)
+
     return project
 
 
-@app.get("/api/v1/projects", response_model=List[ProjectResponse])
+@app.get(
+    "/api/v1/projects",
+    response_model=List[ProjectResponse],
+)
 def list_projects(
     workspace_id: Optional[str] = None,
     db: Session = Depends(get_db),
@@ -126,14 +198,22 @@ def list_projects(
     query = db.query(Project)
 
     if workspace_id:
-        query = query.filter(Project.workspace_id == workspace_id)
+        query = query.filter(
+            Project.workspace_id == workspace_id
+        )
 
     return query.all()
 
 
 # Tasks
-@app.post("/api/v1/tasks", response_model=TaskResponse)
-def create_task(task_in: TaskCreate, db: Session = Depends(get_db)):
+@app.post(
+    "/api/v1/tasks",
+    response_model=TaskResponse,
+)
+def create_task(
+    task_in: TaskCreate,
+    db: Session = Depends(get_db),
+):
     task = Task(
         title=task_in.title,
         description=task_in.description,
@@ -141,13 +221,18 @@ def create_task(task_in: TaskCreate, db: Session = Depends(get_db)):
         priority=task_in.priority,
         project_id=task_in.project_id,
     )
+
     db.add(task)
     db.commit()
     db.refresh(task)
+
     return task
 
 
-@app.get("/api/v1/tasks", response_model=List[TaskResponse])
+@app.get(
+    "/api/v1/tasks",
+    response_model=List[TaskResponse],
+)
 def list_tasks(
     project_id: Optional[str] = None,
     db: Session = Depends(get_db),
@@ -159,7 +244,9 @@ def list_tasks(
     )
 
     if project_id:
-        query = query.filter(Task.project_id == project_id)
+        query = query.filter(
+            Task.project_id == project_id
+        )
 
     return query.all()
 
@@ -187,8 +274,12 @@ def list_project_tasks(
     if cursor:
         query = query.filter(Task.id > cursor)
 
-    # Fetch one extra task to determine whether another page exists.
-    tasks = query.order_by(Task.id.asc()).limit(limit + 1).all()
+    tasks = (
+        query.order_by(Task.id.asc())
+        .limit(limit + 1)
+        .all()
+    )
+
     has_more = len(tasks) > limit
     items = tasks[:limit]
 
@@ -200,7 +291,10 @@ def list_project_tasks(
 
 
 # Update task
-@app.patch("/api/v1/tasks/{task_id}", response_model=TaskResponse)
+@app.patch(
+    "/api/v1/tasks/{task_id}",
+    response_model=TaskResponse,
+)
 def update_task(
     task_id: str,
     task_up: TaskUpdate,
@@ -208,12 +302,18 @@ def update_task(
 ):
     task = (
         db.query(Task)
-        .filter(Task.id == task_id, Task.deleted_at.is_(None))
+        .filter(
+            Task.id == task_id,
+            Task.deleted_at.is_(None),
+        )
         .first()
     )
 
     if task is None:
-        raise HTTPException(status_code=404, detail="Task not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Task not found",
+        )
 
     if task_up.title is not None:
         task.title = task_up.title
@@ -229,34 +329,57 @@ def update_task(
 
     db.commit()
     db.refresh(task)
+
     return task
 
 
 # Soft delete task
-@app.delete("/api/v1/tasks/{task_id}", status_code=204)
-def delete_task(task_id: str, db: Session = Depends(get_db)):
+@app.delete(
+    "/api/v1/tasks/{task_id}",
+    status_code=204,
+)
+def delete_task(
+    task_id: str,
+    db: Session = Depends(get_db),
+):
     task = db.get(Task, task_id)
 
     if task is None:
-        raise HTTPException(status_code=404, detail="Task not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Task not found",
+        )
 
     if task.deleted_at is None:
-        task.deleted_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        task.deleted_at = datetime.now(
+            timezone.utc
+        ).replace(tzinfo=None)
+
         db.commit()
 
     return Response(status_code=204)
 
 
 # Restore soft-deleted task
-@app.post("/api/v1/tasks/{task_id}/restore", response_model=TaskResponse)
-def restore_task(task_id: str, db: Session = Depends(get_db)):
+@app.post(
+    "/api/v1/tasks/{task_id}/restore",
+    response_model=TaskResponse,
+)
+def restore_task(
+    task_id: str,
+    db: Session = Depends(get_db),
+):
     task = db.get(Task, task_id)
 
     if task is None:
-        raise HTTPException(status_code=404, detail="Task not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Task not found",
+        )
 
     if task.deleted_at is not None:
         task.deleted_at = None
+
         db.commit()
         db.refresh(task)
 
@@ -275,25 +398,36 @@ def create_subtask(
 ):
     task = (
         db.query(Task)
-        .filter(Task.id == task_id, Task.deleted_at.is_(None))
+        .filter(
+            Task.id == task_id,
+            Task.deleted_at.is_(None),
+        )
         .first()
     )
 
     if task is None:
-        raise HTTPException(status_code=404, detail="Task not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Task not found",
+        )
 
     subtask = Subtask(
         title=subtask_in.title,
         task_id=task_id,
         is_completed=False,
     )
+
     db.add(subtask)
     db.commit()
     db.refresh(subtask)
+
     return subtask
 
 
-@app.patch("/api/v1/subtasks/{subtask_id}", response_model=SubtaskResponse)
+@app.patch(
+    "/api/v1/subtasks/{subtask_id}",
+    response_model=SubtaskResponse,
+)
 def update_subtask(
     subtask_id: str,
     subtask_up: SubtaskUpdate,
@@ -303,15 +437,22 @@ def update_subtask(
         db.query(Subtask)
         .filter(
             Subtask.id == subtask_id,
-            Subtask.task.has(Task.deleted_at.is_(None)),
+            Subtask.task.has(
+                Task.deleted_at.is_(None)
+            ),
         )
         .first()
     )
 
     if subtask is None:
-        raise HTTPException(status_code=404, detail="Subtask not found")
+        raise HTTPException(
+            status_code=404,
+            detail="Subtask not found",
+        )
 
     subtask.is_completed = subtask_up.is_completed
+
     db.commit()
     db.refresh(subtask)
+
     return subtask

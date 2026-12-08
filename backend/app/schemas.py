@@ -6,8 +6,10 @@ from pydantic import (
     EmailStr,
     SecretStr,
 )
+
 from typing import Optional, List
 from datetime import datetime
+
 from app.models import TaskStatus
 
 
@@ -191,3 +193,20 @@ class UserResponse(BaseModel):
     name: str
     email: EmailStr
     created_at: datetime
+
+
+# User login schema
+class UserLogin(BaseModel):
+    email: EmailStr
+    password: SecretStr
+
+    @field_validator("email")
+    @classmethod
+    def normalize_email(cls, value):
+        return value.lower()
+
+
+# JWT access token response
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"

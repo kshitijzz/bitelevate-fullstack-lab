@@ -5,3 +5,4 @@ from app.models.task_list import TaskList
 from app.models.user import User
 from app.models.task import Task, TaskStatus
 from app.models.subtask import Subtask
+from app.models.refresh_token import RefreshToken
