@@ -1,5 +1,6 @@
 'use client';
 
+import { apiFetch } from '@/lib/api';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { Task, TaskPaginationResponse } from '@/types/task';
@@ -38,7 +39,7 @@ export default function TaskList({
         params.set('cursor', cursorRef.current);
       }
 
-      const response = await fetch(
+      const response = await apiFetch(
         `http://localhost:8000/api/v1/projects/${projectId}/tasks?${params}`
       );
 

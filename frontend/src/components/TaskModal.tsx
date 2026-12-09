@@ -1,5 +1,5 @@
 'use client';
-
+import { apiFetch } from '@/lib/api';
 import { useState, useEffect, useRef } from 'react';
 import type { FormEvent } from 'react';
 
@@ -73,7 +73,7 @@ export default function TaskModal({
     setError(null);
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `http://localhost:8000/api/v1/tasks/${task.id}/subtasks`,
         {
           method: 'POST',
@@ -118,7 +118,7 @@ export default function TaskModal({
     setError(null);
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `http://localhost:8000/api/v1/subtasks/${subtask.id}`,
         {
           method: 'PATCH',

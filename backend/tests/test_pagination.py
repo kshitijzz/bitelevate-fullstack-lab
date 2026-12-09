@@ -1,132 +1,59 @@
-
 import time
 import uuid
-
-from app.main import app, SessionLocal
 from app.models import Workspace, Project, Task, TaskStatus
-from fastapi.testclient import TestClient
-
-client = TestClient(app)
 
 
-def create_test_project():
-    """Create a unique project for pagination tests."""
-    with SessionLocal() as db:
-        workspace = Workspace(
-            name="Pagination Test Workspace",
-            slug=f"pagination-{uuid.uuid4().hex[:8]}"
-        )
+def create_test_project(regression_db):
+    with regression_db() as db:
+        workspace = Workspace(name='Pagination Test Workspace', slug=f'pagination-{uuid.uuid4().hex[:8]}')
         db.add(workspace)
         db.flush()
-
-        project = Project(
-            name="Pagination Test Project",
-            client_name="Test Client",
-            description="Testing cursor pagination",
-            workspace_id=workspace.id
-        )
+        project = Project(name='Pagination Test Project', client_name='Test Client', description='Testing cursor pagination', workspace_id=workspace.id)
         db.add(project)
         db.commit()
-
         return project.id
 
 
-def seed_tasks(project_id, count):
-    """Insert tasks directly into the database."""
-    with SessionLocal() as db:
-        tasks = [
-            Task(
-                id=str(uuid.uuid4()),
-                title=f"Test Task {i}",
-                status=TaskStatus.TODO,
-                project_id=project_id
-            )
-            for i in range(count)
-        ]
-
-        db.add_all(tasks)
+def seed_tasks(regression_db, project_id, count):
+    with regression_db() as db:
+        db.add_all([Task(id=str(uuid.uuid4()), title=f'Test Task {i}', status=TaskStatus.TODO, project_id=project_id) for i in range(count)])
         db.commit()
 
 
-def test_cursor_pagination():
-    project_id = create_test_project()
-    seed_tasks(project_id, 45)
-
-    # Fetch first page.
-    first = client.get(
-        f"/api/v1/projects/{project_id}/tasks?limit=20"
-    )
-
-    assert first.status_code == 200
-
-    first_data = first.json()
-
-    assert len(first_data["items"]) == 20
-    assert first_data["has_more"] is True
-    assert first_data["next_cursor"] is not None
-
-    # Fetch second page.
-    second = client.get(
-        f"/api/v1/projects/{project_id}/tasks",
-        params={
-            "cursor": first_data["next_cursor"],
-            "limit": 20
-        }
-    )
-
-    assert second.status_code == 200
-
-    second_data = second.json()
-
-    assert len(second_data["items"]) == 20
-    assert second_data["has_more"] is True
-
-    # Fetch final page.
-    third = client.get(
-        f"/api/v1/projects/{project_id}/tasks",
-        params={
-            "cursor": second_data["next_cursor"],
-            "limit": 20
-        }
-    )
-
-    assert third.status_code == 200
-
-    third_data = third.json()
-
-    assert len(third_data["items"]) == 5
-    assert third_data["has_more"] is False
-    assert third_data["next_cursor"] is None
-
-    # Verify there are no duplicate tasks.
-    all_ids = (
-        [task["id"] for task in first_data["items"]]
-        + [task["id"] for task in second_data["items"]]
-        + [task["id"] for task in third_data["items"]]
-    )
-
-    assert len(all_ids) == 45
-    assert len(set(all_ids)) == 45
+def test_cursor_pagination(authenticated_client, regression_db):
+    client = authenticated_client
+    project_id = create_test_project(regression_db)
+    seed_tasks(regression_db, project_id, 45)
+    url = f'/api/v1/projects/{project_id}/tasks'
+    first = client.get(url, params={'limit': 20})
+    assert first.status_code == 200, first.text
+    a = first.json()
+    assert len(a['items']) == 20
+    assert a['has_more'] is True
+    assert a['next_cursor'] is not None
+    second = client.get(url, params={'cursor': a['next_cursor'], 'limit': 20})
+    assert second.status_code == 200, second.text
+    b = second.json()
+    assert len(b['items']) == 20
+    assert b['has_more'] is True
+    third = client.get(url, params={'cursor': b['next_cursor'], 'limit': 20})
+    assert third.status_code == 200, third.text
+    c = third.json()
+    assert len(c['items']) == 5
+    assert c['has_more'] is False
+    assert c['next_cursor'] is None
+    ids = [task['id'] for page in (a,b,c) for task in page['items']]
+    assert len(ids) == 45
+    assert len(set(ids)) == 45
 
 
-def test_pagination_performance_5000_tasks():
-    project_id = create_test_project()
-    seed_tasks(project_id, 5000)
-
+def test_pagination_performance_5000_tasks(authenticated_client, regression_db):
+    project_id = create_test_project(regression_db)
+    seed_tasks(regression_db, project_id, 5000)
     start = time.perf_counter()
-
-    response = client.get(
-        f"/api/v1/projects/{project_id}/tasks",
-        params={"limit": 20}
-    )
-
+    response = authenticated_client.get(f'/api/v1/projects/{project_id}/tasks', params={'limit': 20})
     elapsed = time.perf_counter() - start
-
-    assert response.status_code == 200
-    assert len(response.json()["items"]) == 20
-
-    print(f"\nPagination request time: {elapsed * 1000:.2f} ms")
-
-    assert elapsed < 0.01, (
-        f"Expected under 10 ms, got {elapsed * 1000:.2f} ms"
-    )
+    assert response.status_code == 200, response.text
+    assert len(response.json()['items']) == 20
+    print(f'\nPagination request time: {elapsed * 1000:.2f} ms')
+    assert elapsed < 0.01, f'Expected under 10 ms, got {elapsed * 1000:.2f} ms'

@@ -1,5 +1,5 @@
 'use client';
-
+import { apiFetch } from '@/lib/api';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Kanban, Plus } from 'lucide-react';
 
@@ -45,7 +45,7 @@ export default function FullstackDashboard() {
 
   const fetchProjects = useCallback(async () => {
     try {
-      const response = await fetch(`${API_URL}/api/v1/projects`);
+      const response = await apiFetch(`${API_URL}/api/v1/projects`);
 
       if (!response.ok) {
         throw new Error('Failed to fetch projects');
@@ -128,7 +128,7 @@ export default function FullstackDashboard() {
     setDeleteError(null);
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${API_URL}/api/v1/tasks/${encodeURIComponent(task.id)}`,
         { method: 'DELETE' }
       );
@@ -186,7 +186,7 @@ export default function FullstackDashboard() {
     );
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${API_URL}/api/v1/tasks/${encodeURIComponent(taskId)}/restore`,
         { method: 'POST' }
       );
@@ -233,7 +233,7 @@ export default function FullstackDashboard() {
     setTaskError(null);
 
     try {
-      const response = await fetch(`${API_URL}/api/v1/tasks`, {
+      const response = await apiFetch(`${API_URL}/api/v1/tasks`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',

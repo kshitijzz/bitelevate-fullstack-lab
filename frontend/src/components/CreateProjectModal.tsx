@@ -1,6 +1,6 @@
-
 'use client';
 
+import { apiFetch } from '@/lib/api';
 import React from 'react';
 
 import { useForm } from 'react-hook-form';
@@ -31,7 +31,7 @@ const {
 
  const handleprojectsubmission = async (formData: ProjectFormData) => {
      try{
-         const response=await fetch(
+         const response=await apiFetch(
           "http://localhost:8000/api/v1/projects",
           {
             method:'POST',

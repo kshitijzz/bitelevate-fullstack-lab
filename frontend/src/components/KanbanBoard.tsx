@@ -1,4 +1,5 @@
 'use client';
+import { apiFetch } from '@/lib/api';
 
 import { useRef, useState } from 'react';
 import type { Dispatch, DragEvent, SetStateAction } from 'react';
@@ -132,7 +133,7 @@ export default function KanbanBoard({
     }, 500);
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `http://localhost:8000/api/v1/tasks/${taskId}`,
         {
           method: 'PATCH',

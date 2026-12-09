@@ -26,6 +26,7 @@ from sqlalchemy.orm import (
 
 from app.database import engine, SessionLocal, get_db
 from app.api.v1.endpoints.auth import router as auth_router
+from app.api.deps import get_current_user
 
 from app.models import (
     Base,
@@ -124,7 +125,7 @@ async def validation_exception_handler(request, exc):
     )
 
 
-# Health check
+# Public health check
 @app.get("/health")
 def health():
     return {
@@ -137,6 +138,7 @@ def health():
 @app.post(
     "/api/v1/workspaces",
     response_model=WorkspaceResponse,
+    dependencies=[Depends(get_current_user)],
 )
 def create_workspace(
     ws: WorkspaceCreate,
@@ -157,6 +159,7 @@ def create_workspace(
 @app.get(
     "/api/v1/workspaces",
     response_model=List[WorkspaceResponse],
+    dependencies=[Depends(get_current_user)],
 )
 def list_workspaces(
     db: Session = Depends(get_db),
@@ -168,6 +171,7 @@ def list_workspaces(
 @app.post(
     "/api/v1/projects",
     response_model=ProjectResponse,
+    dependencies=[Depends(get_current_user)],
 )
 def create_project(
     proj: ProjectCreate,
@@ -190,6 +194,7 @@ def create_project(
 @app.get(
     "/api/v1/projects",
     response_model=List[ProjectResponse],
+    dependencies=[Depends(get_current_user)],
 )
 def list_projects(
     workspace_id: Optional[str] = None,
@@ -209,6 +214,7 @@ def list_projects(
 @app.post(
     "/api/v1/tasks",
     response_model=TaskResponse,
+    dependencies=[Depends(get_current_user)],
 )
 def create_task(
     task_in: TaskCreate,
@@ -232,6 +238,7 @@ def create_task(
 @app.get(
     "/api/v1/tasks",
     response_model=List[TaskResponse],
+    dependencies=[Depends(get_current_user)],
 )
 def list_tasks(
     project_id: Optional[str] = None,
@@ -255,6 +262,7 @@ def list_tasks(
 @app.get(
     "/api/v1/projects/{project_id}/tasks",
     response_model=TaskPaginationResponse,
+    dependencies=[Depends(get_current_user)],
 )
 def list_project_tasks(
     project_id: str,
@@ -294,6 +302,7 @@ def list_project_tasks(
 @app.patch(
     "/api/v1/tasks/{task_id}",
     response_model=TaskResponse,
+    dependencies=[Depends(get_current_user)],
 )
 def update_task(
     task_id: str,
@@ -337,6 +346,7 @@ def update_task(
 @app.delete(
     "/api/v1/tasks/{task_id}",
     status_code=204,
+    dependencies=[Depends(get_current_user)],
 )
 def delete_task(
     task_id: str,
@@ -364,6 +374,7 @@ def delete_task(
 @app.post(
     "/api/v1/tasks/{task_id}/restore",
     response_model=TaskResponse,
+    dependencies=[Depends(get_current_user)],
 )
 def restore_task(
     task_id: str,
@@ -390,6 +401,7 @@ def restore_task(
 @app.post(
     "/api/v1/tasks/{task_id}/subtasks",
     response_model=SubtaskResponse,
+    dependencies=[Depends(get_current_user)],
 )
 def create_subtask(
     task_id: str,
@@ -427,6 +439,7 @@ def create_subtask(
 @app.patch(
     "/api/v1/subtasks/{subtask_id}",
     response_model=SubtaskResponse,
+    dependencies=[Depends(get_current_user)],
 )
 def update_subtask(
     subtask_id: str,

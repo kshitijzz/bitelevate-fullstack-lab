@@ -741,3 +741,62 @@ def test_login_multiple_sessions(
     )
 
     assert response.status_code == 200
+
+# ==========================================
+# ROUTE PROTECTION TESTS
+# ==========================================
+
+
+@pytest.mark.parametrize("method, endpoint", [
+    ("POST", "/api/v1/workspaces"),
+    ("GET", "/api/v1/workspaces"),
+    ("POST", "/api/v1/projects"),
+    ("GET", "/api/v1/projects"),
+    ("POST", "/api/v1/tasks"),
+    ("GET", "/api/v1/tasks"),
+    ("GET", "/api/v1/projects/test-id/tasks"),
+    ("PATCH", "/api/v1/tasks/test-id"),
+    ("DELETE", "/api/v1/tasks/test-id"),
+    ("POST", "/api/v1/tasks/test-id/restore"),
+    ("POST", "/api/v1/tasks/test-id/subtasks"),
+    ("PATCH", "/api/v1/subtasks/test-id"),
+])
+def test_protected_routes_without_token(client, method, endpoint):
+    kwargs = {"json": {}} if method in ("POST", "PATCH") else {}
+    response = client.request(method, endpoint, **kwargs)
+    assert response.status_code == 401
+    assert response.headers.get("WWW-Authenticate") == "Bearer"
+
+
+def test_protected_routes_valid_token(client, registered_user):
+    response = login(client)
+    assert response.status_code == 200
+    token = response.json()["access_token"]
+    response = client.get("/api/v1/projects", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200
+
+
+def test_protected_routes_invalid_token(client):
+    response = client.get("/api/v1/projects", headers={"Authorization": "Bearer invalid-token"})
+    assert response.status_code == 401
+
+
+def test_protected_routes_expired_token(client, registered_user):
+    token = create_access_token(user_id=registered_user["id"], expires_delta=timedelta(seconds=-10))
+    response = client.get("/api/v1/projects", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 401
+
+
+def test_protected_routes_unknown_user(client):
+    token = create_access_token(user_id="non-existent-user")
+    response = client.get("/api/v1/projects", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 401
+
+
+def test_protected_routes_reject_refresh_token(client, registered_user):
+    response = login(client)
+    assert response.status_code == 200
+    token = client.cookies.get("refresh_token")
+    assert token is not None
+    response = client.get("/api/v1/projects", headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 401
