@@ -6,3 +6,4 @@ from app.models.user import User
 from app.models.task import Task, TaskStatus
 from app.models.subtask import Subtask
 from app.models.refresh_token import RefreshToken
+from app.models.project_member import ProjectMember, ProjectRole

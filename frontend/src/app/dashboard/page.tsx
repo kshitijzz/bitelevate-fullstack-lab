@@ -1,7 +1,7 @@
 'use client';
 import { apiFetch } from '@/lib/api';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Kanban, Plus } from 'lucide-react';
+import { Kanban, Plus, Trash2 } from 'lucide-react';
 
 import CreateProjectModal from '@/components/CreateProjectModal';
 import KanbanBoard from '@/components/KanbanBoard';
@@ -12,6 +12,12 @@ import type { Task } from '@/types/task';
 const API_URL = 'http://localhost:8000';
 const UNDO_DURATION_MS = 10_000;
 
+type ProjectRole =
+  | 'ADMIN'
+  | 'PROJECT_MANAGER'
+  | 'MEMBER'
+  | 'VIEWER';
+
 interface Project {
   id: string;
   name: string;
@@ -19,10 +25,13 @@ interface Project {
   description: string | null;
   workspace_id: string;
   created_at: string;
+  role: ProjectRole | null;
 }
+
 
 interface DeleteToast {
   taskId: string;
+  projectId: string;
   title: string;
   expiresAt: number;
   isRestoring: boolean;
@@ -39,6 +48,12 @@ export default function FullstackDashboard() {
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteToasts, setDeleteToasts] = useState<DeleteToast[]>([]);
 
+  const [deletingProjectIds, setDeletingProjectIds] = useState<Set<string>>(new Set());
+  const [projectError, setProjectError] = useState<string | null>(null);
+  const deletedProjectIds = useRef(new Set<string>());
+  const pendingProjectIds = useRef(new Set<string>());
+  const toastProjects = useRef(new Map<string, string>());
+
   const deletedTaskIds = useRef(new Set<string>());
   const pendingTaskIds = useRef(new Set<string>());
   const toastTimers = useRef(new Map<string, number>());
@@ -52,7 +67,7 @@ export default function FullstackDashboard() {
       }
 
       const data: Project[] = await response.json();
-      setProjects(data);
+      setProjects(data.filter((project) => !deletedProjectIds.current.has(project.id)));
     } catch (error) {
       console.error('Error fetching projects:', error);
     }
@@ -90,7 +105,8 @@ export default function FullstackDashboard() {
   const handleTasksLoaded = useCallback((newTasks: Task[]) => {
     // A page requested before deletion may still contain the deleted task.
     const visibleTasks = newTasks.filter(
-      (task) => !deletedTaskIds.current.has(task.id)
+      (task) => !deletedTaskIds.current.has(task.id) &&
+        !deletedProjectIds.current.has(task.project_id)
     );
 
     setTasks((previousTasks) => {
@@ -104,6 +120,7 @@ export default function FullstackDashboard() {
   }, []);
 
   function dismissDeleteToast(taskId: string) {
+    toastProjects.current.delete(taskId);
     const timer = toastTimers.current.get(taskId);
 
     if (timer !== undefined) {
@@ -116,8 +133,51 @@ export default function FullstackDashboard() {
     );
   }
 
+  async function deleteProject(project: Project) {
+    if (project.role !== 'ADMIN') {
+      setProjectError('Only administrators can delete projects from the dashboard.');
+      return;
+    }
+    if (pendingProjectIds.current.has(project.id) || deletedProjectIds.current.has(project.id)) return;
+    if (!window.confirm(`Delete "${project.name}"?\n\nAll associated tasks and subtasks will be permanently deleted. This cannot be undone.`)) return;
+
+    pendingProjectIds.current.add(project.id);
+    setDeletingProjectIds((previous) => new Set([...previous, project.id]));
+    setProjectError(null);
+    try {
+      const response = await apiFetch(
+        `${API_URL}/api/v1/projects/${encodeURIComponent(project.id)}`,
+        { method: 'DELETE' }
+      );
+      if (response.status === 403) {
+        setProjectError('You do not have permission to delete this project.');
+        await fetchProjects();
+        return;
+      }
+      if (!response.ok) throw new Error(`Project deletion failed: ${response.status}`);
+      deletedProjectIds.current.add(project.id);
+      setProjects((previous) => previous.filter((item) => item.id !== project.id));
+      setTasks((previous) => previous.filter((task) => task.project_id !== project.id));
+      for (const [taskId, projectId] of toastProjects.current) {
+        if (projectId === project.id) dismissDeleteToast(taskId);
+      }
+      setDeleteToasts((previous) => previous.filter((toast) => toast.projectId !== project.id));
+    } catch (error) {
+      console.error('Error deleting project:', error);
+      setProjectError('Could not delete the project. Please try again.');
+    } finally {
+      pendingProjectIds.current.delete(project.id);
+      setDeletingProjectIds((previous) => {
+        const next = new Set(previous);
+        next.delete(project.id);
+        return next;
+      });
+    }
+  }
+
   async function deleteTask(task: Task) {
     if (
+      deletedProjectIds.current.has(task.project_id) ||
       pendingTaskIds.current.has(task.id) ||
       deletedTaskIds.current.has(task.id)
     ) {
@@ -140,8 +200,11 @@ export default function FullstackDashboard() {
       deletedTaskIds.current.add(task.id);
       setTasks((previous) => previous.filter((item) => item.id !== task.id));
 
+      if (deletedProjectIds.current.has(task.project_id)) return;
+
       const toast: DeleteToast = {
         taskId: task.id,
+        projectId: task.project_id,
         title: task.title,
         expiresAt: Date.now() + UNDO_DURATION_MS,
         isRestoring: false,
@@ -153,6 +216,7 @@ export default function FullstackDashboard() {
       );
 
       toastTimers.current.set(task.id, timer);
+      toastProjects.current.set(task.id, task.project_id);
       setDeleteToasts((previous) => [...previous, toast]);
     } catch (error) {
       console.error('Error deleting task:', error);
@@ -164,6 +228,10 @@ export default function FullstackDashboard() {
 
   async function undoDelete(toast: DeleteToast) {
     const { taskId, expiresAt } = toast;
+    if (deletedProjectIds.current.has(toast.projectId)) {
+      dismissDeleteToast(taskId);
+      return;
+    }
 
     if (
       pendingTaskIds.current.has(taskId) ||
@@ -196,6 +264,10 @@ export default function FullstackDashboard() {
       }
 
       const restoredTask: Task = await response.json();
+      if (deletedProjectIds.current.has(restoredTask.project_id)) {
+        dismissDeleteToast(taskId);
+        return;
+      }
 
       deletedTaskIds.current.delete(taskId);
       setTasks((previous) => [
@@ -308,6 +380,12 @@ export default function FullstackDashboard() {
             Your Projects ({projects.length})
           </h3>
 
+          {projectError && (
+            <div role="alert" className="mb-4 rounded-lg border border-red-900 bg-red-950/40 px-4 py-3 text-sm text-red-400">
+              {projectError}
+            </div>
+          )}
+
           {projects.length === 0 ? (
             <p className="text-sm text-slate-400">
               No projects found. Create your first project!
@@ -319,10 +397,29 @@ export default function FullstackDashboard() {
                   key={project.id}
                   className="rounded-lg border border-slate-800 bg-slate-950 p-4"
                 >
-                  <h4 className="font-semibold text-white">{project.name}</h4>
+                  <div className="flex items-start justify-between gap-2">
+                    <h4 className="font-semibold text-white">{project.name}</h4>
+                    {project.role && (
+                      <span className="rounded-full border border-slate-700 bg-slate-800 px-2 py-1 text-[10px] font-semibold text-slate-300">
+                        {project.role.replace(/_/g, ' ')}
+                      </span>
+                    )}
+                  </div>
                   <p className="mt-2 text-sm text-slate-400">
                     Client: {project.client_name}
                   </p>
+                  {project.role === 'ADMIN' && (
+                    <button
+                      type="button"
+                      onClick={() => deleteProject(project)}
+                      disabled={deletingProjectIds.has(project.id)}
+                      aria-label={`Delete project ${project.name}`}
+                      className="mt-4 flex items-center gap-2 rounded-lg border border-red-900 bg-red-950/40 px-3 py-2 text-xs font-semibold text-red-400 hover:bg-red-950 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                      {deletingProjectIds.has(project.id) ? 'Deleting...' : 'Delete Project'}
+                    </button>
+                  )}
                 </div>
               ))}
             </div>

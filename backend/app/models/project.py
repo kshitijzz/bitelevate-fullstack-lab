@@ -59,3 +59,8 @@ class Project(Base):
         back_populates="project",
         cascade="all, delete-orphan"
     )
+    members = relationship(
+        "ProjectMember",
+        back_populates="project",
+        cascade="all, delete-orphan",
+    )

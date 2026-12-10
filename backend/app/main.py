@@ -26,7 +26,14 @@ from sqlalchemy.orm import (
 
 from app.database import engine, SessionLocal, get_db
 from app.api.v1.endpoints.auth import router as auth_router
-from app.api.deps import get_current_user
+from app.api.deps import (
+    get_current_user,
+    require_role,
+    check_project_permission,
+    READ_ROLES,
+    WRITE_ROLES,
+    MANAGEMENT_ROLES,
+)
 
 from app.models import (
     Base,
@@ -34,6 +41,9 @@ from app.models import (
     Subtask,
     Task,
     Workspace,
+    User,
+    ProjectMember,
+    ProjectRole,
 )
 
 from app.models.refresh_token import RefreshToken
@@ -171,12 +181,20 @@ def list_workspaces(
 @app.post(
     "/api/v1/projects",
     response_model=ProjectResponse,
-    dependencies=[Depends(get_current_user)],
 )
 def create_project(
     proj: ProjectCreate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    workspace = db.get(Workspace, proj.workspace_id)
+
+    if workspace is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Workspace not found",
+        )
+
     project = Project(
         name=proj.name,
         client_name=proj.client_name,
@@ -184,42 +202,109 @@ def create_project(
         workspace_id=proj.workspace_id,
     )
 
-    db.add(project)
-    db.commit()
-    db.refresh(project)
+    try:
+        db.add(project)
+        db.flush()
 
-    return project
+        membership = ProjectMember(
+            project_id=project.id,
+            user_id=current_user.id,
+            role=ProjectRole.ADMIN.value,
+        )
 
+        db.add(membership)
+        db.commit()
+        db.refresh(project)
+
+    except Exception:
+        db.rollback()
+        raise
+
+    return ProjectResponse.model_validate(project).model_copy(
+        update={"role": ProjectRole.ADMIN}
+    )
 
 @app.get(
     "/api/v1/projects",
     response_model=List[ProjectResponse],
-    dependencies=[Depends(get_current_user)],
 )
 def list_projects(
     workspace_id: Optional[str] = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
-    query = db.query(Project)
+    query = (
+        db.query(Project, ProjectMember.role)
+        .join(
+            ProjectMember,
+            ProjectMember.project_id == Project.id,
+        )
+        .filter(
+            ProjectMember.user_id == current_user.id,
+            ProjectMember.role.in_(READ_ROLES),
+        )
+    )
 
     if workspace_id:
         query = query.filter(
             Project.workspace_id == workspace_id
         )
 
-    return query.all()
+    results = query.all()
 
+    return [
+        ProjectResponse.model_validate(project).model_copy(
+            update={"role": ProjectRole(role)}
+        )
+        for project, role in results
+    ]
+@app.delete(
+    "/api/v1/projects/{project_id}",
+    status_code=204,
+    dependencies=[
+        Depends(
+            require_role(["ADMIN", "PROJECT_MANAGER"])
+        )
+    ],
+)
+def delete_project(
+    project_id: str,
+    db: Session = Depends(get_db),
+):
+    project = db.get(Project, project_id)
 
+    if project is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Project not found",
+        )
+
+    try:
+        db.delete(project)
+        db.commit()
+
+    except Exception:
+        db.rollback()
+        raise
+
+    return Response(status_code=204)
 # Tasks
 @app.post(
     "/api/v1/tasks",
     response_model=TaskResponse,
-    dependencies=[Depends(get_current_user)],
 )
 def create_task(
     task_in: TaskCreate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
+    check_project_permission(
+        db=db,
+        project_id=task_in.project_id,
+        user_id=current_user.id,
+        allowed_roles=WRITE_ROLES,
+    )
+
     task = Task(
         title=task_in.title,
         description=task_in.description,
@@ -234,35 +319,50 @@ def create_task(
 
     return task
 
-
 @app.get(
     "/api/v1/tasks",
     response_model=List[TaskResponse],
-    dependencies=[Depends(get_current_user)],
 )
 def list_tasks(
     project_id: Optional[str] = None,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     query = (
         db.query(Task)
+        .join(
+            ProjectMember,
+            ProjectMember.project_id == Task.project_id,
+        )
         .options(selectinload(Task.subtasks))
-        .filter(Task.deleted_at.is_(None))
+        .filter(
+            Task.deleted_at.is_(None),
+            ProjectMember.user_id == current_user.id,
+            ProjectMember.role.in_(READ_ROLES),
+        )
     )
 
     if project_id:
+        check_project_permission(
+            db=db,
+            project_id=project_id,
+            user_id=current_user.id,
+            allowed_roles=READ_ROLES,
+        )
+
         query = query.filter(
             Task.project_id == project_id
         )
 
     return query.all()
 
-
 # Cursor-based pagination
 @app.get(
     "/api/v1/projects/{project_id}/tasks",
     response_model=TaskPaginationResponse,
-    dependencies=[Depends(get_current_user)],
+    dependencies=[
+        Depends(require_role(READ_ROLES))
+    ],
 )
 def list_project_tasks(
     project_id: str,
@@ -302,12 +402,12 @@ def list_project_tasks(
 @app.patch(
     "/api/v1/tasks/{task_id}",
     response_model=TaskResponse,
-    dependencies=[Depends(get_current_user)],
 )
 def update_task(
     task_id: str,
     task_up: TaskUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     task = (
         db.query(Task)
@@ -323,6 +423,13 @@ def update_task(
             status_code=404,
             detail="Task not found",
         )
+
+    check_project_permission(
+        db=db,
+        project_id=task.project_id,
+        user_id=current_user.id,
+        allowed_roles=WRITE_ROLES,
+    )
 
     if task_up.title is not None:
         task.title = task_up.title
@@ -346,11 +453,11 @@ def update_task(
 @app.delete(
     "/api/v1/tasks/{task_id}",
     status_code=204,
-    dependencies=[Depends(get_current_user)],
 )
 def delete_task(
     task_id: str,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     task = db.get(Task, task_id)
 
@@ -359,6 +466,13 @@ def delete_task(
             status_code=404,
             detail="Task not found",
         )
+
+    check_project_permission(
+        db=db,
+        project_id=task.project_id,
+        user_id=current_user.id,
+        allowed_roles=WRITE_ROLES,
+    )
 
     if task.deleted_at is None:
         task.deleted_at = datetime.now(
@@ -369,16 +483,15 @@ def delete_task(
 
     return Response(status_code=204)
 
-
 # Restore soft-deleted task
 @app.post(
     "/api/v1/tasks/{task_id}/restore",
     response_model=TaskResponse,
-    dependencies=[Depends(get_current_user)],
 )
 def restore_task(
     task_id: str,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     task = db.get(Task, task_id)
 
@@ -388,6 +501,13 @@ def restore_task(
             detail="Task not found",
         )
 
+    check_project_permission(
+        db=db,
+        project_id=task.project_id,
+        user_id=current_user.id,
+        allowed_roles=WRITE_ROLES,
+    )
+
     if task.deleted_at is not None:
         task.deleted_at = None
 
@@ -396,17 +516,16 @@ def restore_task(
 
     return task
 
-
 # Subtasks
 @app.post(
     "/api/v1/tasks/{task_id}/subtasks",
     response_model=SubtaskResponse,
-    dependencies=[Depends(get_current_user)],
 )
 def create_subtask(
     task_id: str,
     subtask_in: SubtaskCreate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     task = (
         db.query(Task)
@@ -423,6 +542,13 @@ def create_subtask(
             detail="Task not found",
         )
 
+    check_project_permission(
+        db=db,
+        project_id=task.project_id,
+        user_id=current_user.id,
+        allowed_roles=WRITE_ROLES,
+    )
+
     subtask = Subtask(
         title=subtask_in.title,
         task_id=task_id,
@@ -435,19 +561,19 @@ def create_subtask(
 
     return subtask
 
-
 @app.patch(
     "/api/v1/subtasks/{subtask_id}",
     response_model=SubtaskResponse,
-    dependencies=[Depends(get_current_user)],
 )
 def update_subtask(
     subtask_id: str,
     subtask_up: SubtaskUpdate,
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     subtask = (
         db.query(Subtask)
+        .options(joinedload(Subtask.task))
         .filter(
             Subtask.id == subtask_id,
             Subtask.task.has(
@@ -462,6 +588,13 @@ def update_subtask(
             status_code=404,
             detail="Subtask not found",
         )
+
+    check_project_permission(
+        db=db,
+        project_id=subtask.task.project_id,
+        user_id=current_user.id,
+        allowed_roles=WRITE_ROLES,
+    )
 
     subtask.is_completed = subtask_up.is_completed
 

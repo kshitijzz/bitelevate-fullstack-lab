@@ -24,3 +24,8 @@ class User(Base):
         "Task",
         back_populates="assignee"
     )
+    project_memberships = relationship(
+        "ProjectMember",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )

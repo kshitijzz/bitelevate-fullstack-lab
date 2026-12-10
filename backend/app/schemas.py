@@ -10,7 +10,7 @@ from pydantic import (
 from typing import Optional, List
 from datetime import datetime
 
-from app.models import TaskStatus
+from app.models import TaskStatus, ProjectRole
 
 
 class WorkspaceCreate(BaseModel):
@@ -43,6 +43,8 @@ class ProjectResponse(BaseModel):
     description: Optional[str]
     workspace_id: str
     created_at: datetime
+
+    role: Optional[ProjectRole] = None
 
 
 class TaskCreate(BaseModel):
