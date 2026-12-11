@@ -1,4 +1,6 @@
+
 'use client';
+
 import { apiFetch } from '@/lib/api';
 
 import { useRef, useState } from 'react';
@@ -9,9 +11,12 @@ import type { Subtask, Task, TaskStatus } from '@/types/task';
 import TaskCard from './TaskCard';
 import TaskModal from './TaskModal';
 
+type TaskPriority = 'LOW' | 'MEDIUM' | 'HIGH';
+
 interface Project {
   id: string;
   name: string;
+  role?: 'ADMIN' | 'PROJECT_MANAGER' | 'MEMBER' | 'VIEWER' | null;
 }
 
 interface KanbanBoardProps {
@@ -19,6 +24,7 @@ interface KanbanBoardProps {
   projects: Project[];
   setTasks: Dispatch<SetStateAction<Task[]>>;
   onDeleteTask: (task: Task) => Promise<void>;
+  onActivityChange?: () => void;
 }
 
 const columns: {
@@ -48,18 +54,130 @@ export default function KanbanBoard({
   projects,
   setTasks,
   onDeleteTask,
+  onActivityChange,
 }: KanbanBoardProps) {
-  const [draggedTaskId, setDraggedTaskId] = useState<string | null>(null);
-  const [recentlyMovedTaskId, setRecentlyMovedTaskId] = useState<string | null>(
-    null
-  );
-  const [selectedTaskId, setSelectedTaskId] = useState<string | null>(null);
+  const [draggedTaskId, setDraggedTaskId] =
+    useState<string | null>(null);
 
-  const selectedTask = tasks.find((task) => task.id === selectedTaskId);
+  const [recentlyMovedTaskId, setRecentlyMovedTaskId] =
+    useState<string | null>(null);
+
+  const [selectedTaskId, setSelectedTaskId] =
+    useState<string | null>(null);
+
+  const [updatingPriorityIds, setUpdatingPriorityIds] =
+    useState<Set<string>>(new Set());
+
+  const [priorityError, setPriorityError] =
+    useState<string | null>(null);
+
+  const [movingTaskIds, setMovingTaskIds] =
+    useState<Set<string>>(new Set());
+
+  const pendingPriorityIds = useRef(new Set<string>());
 
   const requestVersions = useRef(new Map<string, number>());
   const rollbackCache = useRef(new Map<string, TaskStatus>());
 
+  const selectedTask = tasks.find(
+    (task) => task.id === selectedTaskId
+  );
+
+  // Check whether the current user can modify a task.
+  function canEditTask(task: Task): boolean {
+    const project = projects.find(
+      (item) => item.id === task.project_id
+    );
+
+    return (
+      project?.role === 'ADMIN' ||
+      project?.role === 'PROJECT_MANAGER' ||
+      project?.role === 'MEMBER'
+    );
+  }
+
+  // Update task priority and automatically generate
+  // an audit log through the backend PATCH endpoint.
+  async function updateTaskPriority(
+    task: Task,
+    newPriority: TaskPriority
+  ) {
+    if (
+      !canEditTask(task) ||
+      task.priority === newPriority ||
+      pendingPriorityIds.current.has(task.id) ||
+      rollbackCache.current.has(task.id)
+    ) {
+      return;
+    }
+
+    pendingPriorityIds.current.add(task.id);
+
+    setUpdatingPriorityIds(
+      (previous) => new Set([...previous, task.id])
+    );
+
+    setPriorityError(null);
+
+    try {
+      const response = await apiFetch(
+        `http://localhost:8000/api/v1/tasks/${encodeURIComponent(task.id)}`,
+        {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({
+            priority: newPriority,
+          }),
+        }
+      );
+
+      if (response.status === 403) {
+        setPriorityError(
+          'You do not have permission to update this task.'
+        );
+        return;
+      }
+
+      if (!response.ok) {
+        throw new Error(
+          `Priority update failed: ${response.status}`
+        );
+      }
+
+      const updatedTask: Task = await response.json();
+      onActivityChange?.();
+
+      setTasks((previousTasks) =>
+        previousTasks.map((item) =>
+          item.id === task.id
+            ? {
+                ...item,
+                priority: updatedTask.priority,
+                updated_at: updatedTask.updated_at,
+              }
+            : item
+        )
+      );
+    } catch (error) {
+      console.error('Priority update failed:', error);
+
+      setPriorityError(
+        'Could not update task priority. Please try again.'
+      );
+    } finally {
+      pendingPriorityIds.current.delete(task.id);
+
+      setUpdatingPriorityIds((previous) => {
+        const next = new Set(previous);
+        next.delete(task.id);
+        return next;
+      });
+    }
+  }
+
+  // Preserve existing subtask functionality.
   function handleSubtaskUpdated(updatedSubtask: Subtask) {
     setTasks((previousTasks) =>
       previousTasks.map((task) => {
@@ -75,7 +193,9 @@ export default function KanbanBoard({
           ...task,
           subtasks: exists
             ? task.subtasks.map((subtask) =>
-                subtask.id === updatedSubtask.id ? updatedSubtask : subtask
+                subtask.id === updatedSubtask.id
+                  ? updatedSubtask
+                  : subtask
               )
             : [...task.subtasks, updatedSubtask],
         };
@@ -83,7 +203,22 @@ export default function KanbanBoard({
     );
   }
 
-  function handleDragStart(event: DragEvent<HTMLDivElement>, taskId: string) {
+  function handleDragStart(
+    event: DragEvent<HTMLDivElement>,
+    taskId: string
+  ) {
+    const task = tasks.find((item) => item.id === taskId);
+
+    if (
+      !task ||
+      !canEditTask(task) ||
+      pendingPriorityIds.current.has(taskId) ||
+      rollbackCache.current.has(taskId)
+    ) {
+      event.preventDefault();
+      return;
+    }
+
     setDraggedTaskId(taskId);
     event.dataTransfer.setData('text/plain', taskId);
     event.dataTransfer.effectAllowed = 'move';
@@ -107,19 +242,33 @@ export default function KanbanBoard({
 
     const task = tasks.find((item) => item.id === taskId);
 
-    if (!task || task.status === newStatus) {
+    if (
+      !task ||
+      !canEditTask(task) ||
+      pendingPriorityIds.current.has(taskId) ||
+      rollbackCache.current.has(taskId) ||
+      task.status === newStatus
+    ) {
       setDraggedTaskId(null);
       return;
     }
 
-    const requestVersion = (requestVersions.current.get(taskId) ?? 0) + 1;
+    const requestVersion =
+      (requestVersions.current.get(taskId) ?? 0) + 1;
 
     requestVersions.current.set(taskId, requestVersion);
     rollbackCache.current.set(taskId, task.status);
 
+    setMovingTaskIds(
+      (previous) => new Set([...previous, taskId])
+    );
+
+    // Optimistic UI update.
     setTasks((previousTasks) =>
       previousTasks.map((item) =>
-        item.id === taskId ? { ...item, status: newStatus } : item
+        item.id === taskId
+          ? { ...item, status: newStatus }
+          : item
       )
     );
 
@@ -134,7 +283,7 @@ export default function KanbanBoard({
 
     try {
       const response = await apiFetch(
-        `http://localhost:8000/api/v1/tasks/${taskId}`,
+        `http://localhost:8000/api/v1/tasks/${encodeURIComponent(taskId)}`,
         {
           method: 'PATCH',
           headers: {
@@ -151,8 +300,12 @@ export default function KanbanBoard({
       }
 
       const updatedTask: Task = await response.json();
+      onActivityChange?.();
 
-      if (requestVersions.current.get(taskId) !== requestVersion) {
+      // Ignore outdated responses.
+      if (
+        requestVersions.current.get(taskId) !== requestVersion
+      ) {
         console.log('Ignoring outdated task response:', taskId);
         return;
       }
@@ -160,7 +313,9 @@ export default function KanbanBoard({
       const updatedAt = updatedTask.updated_at;
 
       if (typeof updatedAt !== 'string') {
-        throw new Error('Missing or invalid updated_at in API response');
+        throw new Error(
+          'Missing or invalid updated_at in API response'
+        );
       }
 
       setTasks((previousTasks) =>
@@ -183,23 +338,36 @@ export default function KanbanBoard({
           };
         })
       );
-
-      rollbackCache.current.delete(taskId);
     } catch (error) {
       console.error('Task update failed:', error);
 
-      if (requestVersions.current.get(taskId) === requestVersion) {
+      // Roll back the optimistic update if the request fails.
+      if (
+        requestVersions.current.get(taskId) === requestVersion
+      ) {
         const previousStatus = rollbackCache.current.get(taskId);
 
         if (previousStatus) {
           setTasks((previousTasks) =>
             previousTasks.map((item) =>
-              item.id === taskId ? { ...item, status: previousStatus } : item
+              item.id === taskId
+                ? { ...item, status: previousStatus }
+                : item
             )
           );
         }
-
+      }
+    } finally {
+      if (
+        requestVersions.current.get(taskId) === requestVersion
+      ) {
         rollbackCache.current.delete(taskId);
+
+        setMovingTaskIds((previous) => {
+          const next = new Set(previous);
+          next.delete(taskId);
+          return next;
+        });
       }
     }
   }
@@ -213,7 +381,18 @@ export default function KanbanBoard({
 
   return (
     <>
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+      {/* Priority update error */}
+      {priorityError && (
+        <div
+          role="alert"
+          className="mb-4 rounded-lg border border-red-900 bg-red-950/40 px-4 py-3 text-sm text-red-400"
+        >
+          {priorityError}
+        </div>
+      )}
+
+      {/* Kanban board */}
+      <div className="grid grid-cols-1 gap-6 md:grid-cols-3">
         {columns.map((column) => {
           const columnTasks = tasks.filter(
             (task) => task.status === column.status
@@ -223,51 +402,84 @@ export default function KanbanBoard({
             <div
               key={column.status}
               onDragOver={handleDragOver}
-              onDrop={(event) => handleDrop(event, column.status)}
-              className="min-h-64 bg-slate-900/80 border border-slate-800 rounded-xl p-4 transition-colors hover:border-purple-500/40"
+              onDrop={(event) =>
+                handleDrop(event, column.status)
+              }
+              className="min-h-64 rounded-xl border border-slate-800 bg-slate-900/80 p-4 transition-colors hover:border-purple-500/40"
             >
-              <div className="flex items-center justify-between mb-4 border-b border-slate-800 pb-2">
-                <h3 className={`font-semibold text-sm ${column.color}`}>
+              <div className="mb-4 flex items-center justify-between border-b border-slate-800 pb-2">
+                <h3
+                  className={`text-sm font-semibold ${column.color}`}
+                >
                   {column.title} ({columnTasks.length})
                 </h3>
               </div>
 
-              <div className="space-y-3 min-h-40">
-                {columnTasks.map((task) => (
-                  <div key={task.id}>
-                    <div
-                      draggable
-                      onDragStart={(event) => handleDragStart(event, task.id)}
-                      onDragEnd={() => setDraggedTaskId(null)}
-                      className={`cursor-grab active:cursor-grabbing transition-all duration-300 ${
-                        draggedTaskId === task.id ? 'opacity-40 scale-95' : ''
-                      } ${
-                        recentlyMovedTaskId === task.id ? 'animate-pulse' : ''
-                      }`}
-                    >
-                      <TaskCard
-                        title={task.title}
-                        project={getProjectName(task.project_id)}
-                        priority={task.priority}
-                        status={task.status}
-                        subtasks={task.subtasks}
-                        onClick={() => setSelectedTaskId(task.id)}
-                      />
-                    </div>
+              <div className="min-h-40 space-y-3">
+                {columnTasks.map((task) => {
+                  const canEdit = canEditTask(task);
 
-                    <button
-                      type="button"
-                      onClick={() => void onDeleteTask(task)}
-                      aria-label={`Delete ${task.title}`}
-                      className="mt-1 rounded px-3 py-1 text-xs font-medium text-red-400 hover:bg-red-950 hover:text-red-300 focus-visible:outline focus-visible:outline-red-400"
-                    >
-                      Delete
-                    </button>
-                  </div>
-                ))}
+                  const isBusy =
+                    updatingPriorityIds.has(task.id) ||
+                    movingTaskIds.has(task.id);
+
+                  return (
+                    <div key={task.id}>
+                      <div
+                        draggable={canEdit && !isBusy}
+                        onDragStart={(event) =>
+                          handleDragStart(event, task.id)
+                        }
+                        onDragEnd={() => setDraggedTaskId(null)}
+                        className={`transition-all duration-300 ${
+                          canEdit && !isBusy
+                            ? 'cursor-grab active:cursor-grabbing'
+                            : 'cursor-default'
+                        } ${
+                          draggedTaskId === task.id
+                            ? 'scale-95 opacity-40'
+                            : ''
+                        } ${
+                          recentlyMovedTaskId === task.id
+                            ? 'animate-pulse'
+                            : ''
+                        }`}
+                      >
+                        <TaskCard
+                          title={task.title}
+                          project={getProjectName(task.project_id)}
+                          priority={task.priority}
+                          status={task.status}
+                          subtasks={task.subtasks}
+                          onClick={() =>
+                            setSelectedTaskId(task.id)
+                          }
+                          canEdit={canEdit}
+                          isUpdatingPriority={isBusy}
+                          onPriorityChange={(priority) =>
+                            void updateTaskPriority(task, priority)
+                          }
+                        />
+                      </div>
+
+                      {/* Only authorized users can delete tasks. */}
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => void onDeleteTask(task)}
+                          disabled={isBusy}
+                          aria-label={`Delete ${task.title}`}
+                          className="mt-1 rounded px-3 py-1 text-xs font-medium text-red-400 hover:bg-red-950 hover:text-red-300 focus-visible:outline focus-visible:outline-red-400 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
 
                 {columnTasks.length === 0 && (
-                  <p className="text-xs text-slate-600 text-center py-8 border border-dashed border-slate-800 rounded-lg">
+                  <p className="rounded-lg border border-dashed border-slate-800 py-8 text-center text-xs text-slate-600">
                     Drop tasks here
                   </p>
                 )}
@@ -277,6 +489,7 @@ export default function KanbanBoard({
         })}
       </div>
 
+      {/* Existing subtask checklist modal */}
       {selectedTask && (
         <TaskModal
           key={selectedTask.id}

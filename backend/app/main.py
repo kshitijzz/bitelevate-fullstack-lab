@@ -1,7 +1,17 @@
+from app.core import config
+
 import os
 
 from datetime import datetime, timezone
 from typing import List, Optional
+
+
+
+from app.services.audit_service import (
+    get_task_snapshot,
+    record_task_created,
+    record_task_updated,
+)
 
 from fastapi import (
     Depends,
@@ -44,6 +54,7 @@ from app.models import (
     User,
     ProjectMember,
     ProjectRole,
+    AuditLog,
 )
 
 from app.models.refresh_token import RefreshToken
@@ -60,6 +71,7 @@ from app.schemas import (
     TaskUpdate,
     WorkspaceCreate,
     WorkspaceResponse,
+    AuditLogResponse,
 )
 
 
@@ -288,6 +300,42 @@ def delete_project(
         raise
 
     return Response(status_code=204)
+# Project activity feed
+@app.get(
+    "/api/v1/projects/{project_id}/activity",
+    response_model=List[AuditLogResponse],
+    dependencies=[
+        Depends(require_role(READ_ROLES))
+    ],
+)
+def get_project_activity(
+    project_id: str,
+    limit: int = Query(default=50, ge=1, le=100),
+    db: Session = Depends(get_db),
+):
+    project = db.get(Project, project_id)
+
+    if project is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Project not found",
+        )
+
+    activity = (
+        db.query(AuditLog)
+        .filter(
+            AuditLog.project_id == project_id
+        )
+        .order_by(
+            AuditLog.timestamp.desc(),
+            AuditLog.id.desc(),
+        )
+        .limit(limit)
+        .all()
+    )
+
+    return activity
+
 # Tasks
 @app.post(
     "/api/v1/tasks",
@@ -313,8 +361,25 @@ def create_task(
         project_id=task_in.project_id,
     )
 
-    db.add(task)
-    db.commit()
+    try:
+        db.add(task)
+
+        # Generate the task ID before creating the audit log.
+        db.flush()
+
+        record_task_created(
+            db=db,
+            task=task,
+            actor=current_user,
+        )
+
+        # Save both the task and audit log atomically.
+        db.commit()
+
+    except Exception:
+        db.rollback()
+        raise
+
     db.refresh(task)
 
     return task
@@ -415,6 +480,7 @@ def update_task(
             Task.id == task_id,
             Task.deleted_at.is_(None),
         )
+        .with_for_update()
         .first()
     )
 
@@ -431,23 +497,39 @@ def update_task(
         allowed_roles=WRITE_ROLES,
     )
 
-    if task_up.title is not None:
-        task.title = task_up.title
+    # Capture values before modifying the task.
+    previous_values = get_task_snapshot(task)
 
-    if task_up.description is not None:
-        task.description = task_up.description
+    try:
+        if task_up.title is not None:
+            task.title = task_up.title
 
-    if task_up.status is not None:
-        task.status = task_up.status
+        if task_up.description is not None:
+            task.description = task_up.description
 
-    if task_up.priority is not None:
-        task.priority = task_up.priority
+        if task_up.status is not None:
+            task.status = task_up.status
 
-    db.commit()
+        if task_up.priority is not None:
+            task.priority = task_up.priority
+
+        # Automatically record all changed fields.
+        record_task_updated(
+            db=db,
+            task=task,
+            actor=current_user,
+            previous_values=previous_values,
+        )
+
+        db.commit()
+
+    except Exception:
+        db.rollback()
+        raise
+
     db.refresh(task)
 
     return task
-
 
 # Soft delete task
 @app.delete(

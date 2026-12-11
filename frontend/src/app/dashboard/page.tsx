@@ -1,7 +1,7 @@
 'use client';
 import { apiFetch } from '@/lib/api';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Kanban, Plus, Trash2 } from 'lucide-react';
+import { Kanban, Plus, Trash2, Activity } from 'lucide-react';
 
 import CreateProjectModal from '@/components/CreateProjectModal';
 import KanbanBoard from '@/components/KanbanBoard';
@@ -9,9 +9,11 @@ import TaskList from '@/components/TaskList';
 
 import type { Task } from '@/types/task';
 
+import ActivityFeedDrawer from '@/components/ActivityFeedDrawer';
+
 const API_URL = 'http://localhost:8000';
 const UNDO_DURATION_MS = 10_000;
-
+type TaskPriority = 'LOW' | 'MEDIUM' | 'HIGH';
 type ProjectRole =
   | 'ADMIN'
   | 'PROJECT_MANAGER'
@@ -40,6 +42,8 @@ interface DeleteToast {
 export default function FullstackDashboard() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [newTaskTitle, setNewTaskTitle] = useState('');
+  const [selectedProjectId, setSelectedProjectId] = useState('');
+  const [newTaskPriority, setNewTaskPriority] =useState<TaskPriority>('MEDIUM');
   const [apiStatus, setApiStatus] = useState<boolean | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -47,6 +51,9 @@ export default function FullstackDashboard() {
   const [taskError, setTaskError] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteToasts, setDeleteToasts] = useState<DeleteToast[]>([]);
+  const [activityProjectId, setActivityProjectId] =useState<string | null>(null);
+
+  const [activityRefreshKey, setActivityRefreshKey] =useState(0);
 
   const [deletingProjectIds, setDeletingProjectIds] = useState<Set<string>>(new Set());
   const [projectError, setProjectError] = useState<string | null>(null);
@@ -57,6 +64,32 @@ export default function FullstackDashboard() {
   const deletedTaskIds = useRef(new Set<string>());
   const pendingTaskIds = useRef(new Set<string>());
   const toastTimers = useRef(new Map<string, number>());
+  
+  const activityProject = projects.find(
+  (project) => project.id === activityProjectId
+  );
+
+  const refreshActivity = useCallback(() => {
+    setActivityRefreshKey((previous) => previous + 1);
+  }, []);
+
+  const closeActivity = useCallback(() => {
+    setActivityProjectId(null);
+  }, []);
+
+  const writableProjects = projects.filter(
+  (project) =>
+    (
+      project.role === 'ADMIN' ||
+      project.role === 'PROJECT_MANAGER' ||
+      project.role === 'MEMBER'
+    ) &&
+    !deletingProjectIds.has(project.id)
+    );
+
+  const hasSelectedProject = writableProjects.some(
+    (project) => project.id === selectedProjectId
+  );
 
   const fetchProjects = useCallback(async () => {
     try {
@@ -156,6 +189,7 @@ export default function FullstackDashboard() {
       }
       if (!response.ok) throw new Error(`Project deletion failed: ${response.status}`);
       deletedProjectIds.current.add(project.id);
+      setActivityProjectId((current) => current === project.id ? null : current);
       setProjects((previous) => previous.filter((item) => item.id !== project.id));
       setTasks((previous) => previous.filter((task) => task.project_id !== project.id));
       for (const [taskId, projectId] of toastProjects.current) {
@@ -290,48 +324,60 @@ export default function FullstackDashboard() {
   }
 
   async function addTask(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
+  event.preventDefault();
 
-    const title = newTaskTitle.trim();
+  const title = newTaskTitle.trim();
 
-    if (!title || isAddingTask) return;
+  if (!title || isAddingTask) return;
 
-    if (projects.length === 0) {
-      alert('Create a project before adding a task.');
+  setTaskError(null);
+
+  if (!hasSelectedProject) {
+    setTaskError('Please select a project you can edit.');
+    return;
+  }
+
+  setIsAddingTask(true);
+
+  try {
+    const response = await apiFetch(`${API_URL}/api/v1/tasks`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        title,
+        status: 'TODO',
+        project_id: selectedProjectId,
+        priority: newTaskPriority,
+      }),
+    });
+
+    if (response.status === 403) {
+      setTaskError('You do not have permission to create tasks in this project.');
+      await fetchProjects();
       return;
     }
 
-    setIsAddingTask(true);
-    setTaskError(null);
-
-    try {
-      const response = await apiFetch(`${API_URL}/api/v1/tasks`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          title,
-          status: 'TODO',
-          project_id: projects[0].id,
-          priority: 'MEDIUM',
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to create task');
-      }
-
-      const newTask: Task = await response.json();
-      handleTasksLoaded([newTask]);
-      setNewTaskTitle('');
-    } catch (error) {
-      console.error('Error creating task:', error);
-      setTaskError('Could not create task. Please try again.');
-    } finally {
-      setIsAddingTask(false);
+    if (!response.ok) {
+      throw new Error('Failed to create task');
     }
+
+    const newTask: Task = await response.json();
+
+    handleTasksLoaded([newTask]);
+    refreshActivity();
+
+    setNewTaskTitle('');
+    setNewTaskPriority('MEDIUM');
+
+  } catch (error) {
+    console.error('Error creating task:', error);
+    setTaskError('Could not create task. Please try again.');
+  } finally {
+    setIsAddingTask(false);
   }
+}
 
   return (
     <div className="min-h-screen bg-slate-950 flex flex-col">
@@ -408,18 +454,29 @@ export default function FullstackDashboard() {
                   <p className="mt-2 text-sm text-slate-400">
                     Client: {project.client_name}
                   </p>
+                  <div className="mt-4 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setActivityProjectId(project.id)}
+                      disabled={deletingProjectIds.has(project.id)}
+                      className="flex items-center gap-2 rounded-lg border border-purple-500/20 bg-purple-500/10 px-3 py-2 text-xs font-medium text-purple-300 hover:bg-purple-500/20 disabled:opacity-50"
+                    >
+                      <Activity className="h-4 w-4" />
+                      Activity
+                    </button>
                   {project.role === 'ADMIN' && (
                     <button
                       type="button"
                       onClick={() => deleteProject(project)}
                       disabled={deletingProjectIds.has(project.id)}
                       aria-label={`Delete project ${project.name}`}
-                      className="mt-4 flex items-center gap-2 rounded-lg border border-red-900 bg-red-950/40 px-3 py-2 text-xs font-semibold text-red-400 hover:bg-red-950 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="flex items-center gap-2 rounded-lg border border-red-900 bg-red-950/40 px-3 py-2 text-xs font-semibold text-red-400 hover:bg-red-950 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       <Trash2 className="h-4 w-4" />
                       {deletingProjectIds.has(project.id) ? 'Deleting...' : 'Delete Project'}
                     </button>
                   )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -428,28 +485,69 @@ export default function FullstackDashboard() {
 
         <div className="space-y-2">
           <form
-            onSubmit={addTask}
-            className="flex gap-3 bg-slate-900 border border-slate-800 p-4 rounded-xl"
-          >
-            <input
-              type="text"
-              placeholder="Add new task title..."
-              value={newTaskTitle}
-              disabled={isAddingTask}
-              onChange={(event) => setNewTaskTitle(event.target.value)}
-              className="flex-1 bg-slate-950 border border-slate-800 rounded-lg px-4 py-2 text-sm text-slate-100 focus:outline-none focus:border-purple-500 disabled:opacity-50"
-            />
+  onSubmit={addTask}
+  className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900 p-4 lg:flex-row"
+>
+  {/* Task title */}
+  <input
+    type="text"
+    aria-label="Task title"
+    placeholder="Add new task title..."
+    value={newTaskTitle}
+    disabled={isAddingTask}
+    onChange={(event) => setNewTaskTitle(event.target.value)}
+    className="min-w-0 flex-1 rounded-lg border border-slate-800 bg-slate-950 px-4 py-2 text-sm text-slate-100 focus:border-purple-500 focus:outline-none disabled:opacity-50"
+  />
 
-            <button
-              type="submit"
-              disabled={isAddingTask || !newTaskTitle.trim()}
-              className="bg-purple-600 hover:bg-purple-500 text-white font-semibold px-4 py-2 rounded-lg text-sm flex items-center gap-2 transition disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              <Plus className="w-4 h-4" />
-              {isAddingTask ? 'Adding...' : 'Add Task'}
-            </button>
-          </form>
+  {/* Project selection */}
+  <select
+    aria-label="Select project"
+    value={hasSelectedProject ? selectedProjectId : ''}
+    disabled={isAddingTask || writableProjects.length === 0}
+    onChange={(event) => setSelectedProjectId(event.target.value)}
+    className="rounded-lg border border-slate-800 bg-slate-950 px-4 py-2 text-sm text-slate-100 focus:border-purple-500 focus:outline-none disabled:opacity-50 lg:max-w-56"
+  >
+    <option value="" disabled>
+      Select Project
+    </option>
 
+    {writableProjects.map((project) => (
+      <option key={project.id} value={project.id}>
+        {project.name}
+      </option>
+    ))}
+  </select>
+
+  {/* Priority selection */}
+  <select
+    aria-label="Select priority"
+    value={newTaskPriority}
+    disabled={isAddingTask}
+    onChange={(event) =>
+      setNewTaskPriority(event.target.value as TaskPriority)
+    }
+    className="rounded-lg border border-slate-800 bg-slate-950 px-4 py-2 text-sm text-slate-100 focus:border-purple-500 focus:outline-none disabled:opacity-50"
+  >
+    <option value="LOW">Low Priority</option>
+    <option value="MEDIUM">Medium Priority</option>
+    <option value="HIGH">High Priority</option>
+  </select>
+
+  {/* Submit button */}
+  <button
+    type="submit"
+    disabled={
+      isAddingTask ||
+      !newTaskTitle.trim() ||
+      !hasSelectedProject
+    }
+    className="flex items-center justify-center gap-2 rounded-lg bg-purple-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-purple-500 disabled:cursor-not-allowed disabled:opacity-50"
+  >
+    <Plus className="h-4 w-4" />
+
+    {isAddingTask ? 'Adding...' : 'Add Task'}
+  </button>
+</form>
           {taskError && (
             <p className="text-sm text-red-400" role="alert">
               {taskError}
@@ -462,6 +560,7 @@ export default function FullstackDashboard() {
           projects={projects}
           setTasks={setTasks}
           onDeleteTask={deleteTask}
+          onActivityChange={refreshActivity}
         />
 
         <div className="space-y-2">
@@ -475,6 +574,16 @@ export default function FullstackDashboard() {
           ))}
         </div>
       </main>
+
+      {activityProject && (
+        <ActivityFeedDrawer
+          key={activityProject.id}
+          projectId={activityProject.id}
+          projectName={activityProject.name}
+          refreshKey={activityRefreshKey}
+          onClose={closeActivity}
+        />
+      )}
 
       {isModalOpen && (
         <CreateProjectModal

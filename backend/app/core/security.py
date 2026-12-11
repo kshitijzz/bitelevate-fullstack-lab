@@ -1,3 +1,6 @@
+from app.core import config
+
+
 import os
 import secrets
 import hashlib

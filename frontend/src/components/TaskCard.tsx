@@ -12,6 +12,10 @@ interface TaskCardProps {
   status: string;
   subtasks: Subtask[];
   onClick: () => void;
+  canEdit?: boolean;
+  isUpdatingPriority?: boolean;
+  onPriorityChange?: (
+  priority: 'LOW' | 'MEDIUM' | 'HIGH') => void;
 }
 
 export default function TaskCard({
@@ -21,6 +25,9 @@ export default function TaskCard({
   status,
   subtasks,
   onClick,
+  canEdit = false,
+  isUpdatingPriority = false,
+  onPriorityChange,
 }: TaskCardProps) {
   const priorityStyles: Record<string, string> = {
     HIGH: 'bg-red-500/20 text-red-400 border-red-500/30',
@@ -53,13 +60,46 @@ export default function TaskCard({
           {title}
         </p>
 
-        <span
-          className={`shrink-0 text-xs px-2 py-1 rounded-md border ${
-            priorityStyles[priority] ?? priorityStyles.MEDIUM
-          }`}
-        >
-          {priority}
-        </span>
+        {canEdit && onPriorityChange ? (
+  <select
+    aria-label={`Change priority for ${title}`}
+    value={priority}
+    disabled={isUpdatingPriority}
+    onMouseDown={(event) => event.stopPropagation()}
+    onDragStart={(event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    }}
+    onChange={(event) =>
+      onPriorityChange(
+        event.target.value as 'LOW' | 'MEDIUM' | 'HIGH'
+      )
+    }
+    className={`shrink-0 cursor-pointer rounded-md border px-2 py-1 text-xs focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 ${
+      priorityStyles[priority] ?? priorityStyles.MEDIUM
+    }`}
+  >
+    <option className="bg-slate-900 text-slate-300" value="LOW">
+      LOW
+    </option>
+
+    <option className="bg-slate-900 text-amber-400" value="MEDIUM">
+      MEDIUM
+    </option>
+
+    <option className="bg-slate-900 text-red-400" value="HIGH">
+      HIGH
+    </option>
+  </select>
+) : (
+  <span
+    className={`shrink-0 rounded-md border px-2 py-1 text-xs ${
+      priorityStyles[priority] ?? priorityStyles.MEDIUM
+    }`}
+  >
+    {priority}
+  </span>
+)}
       </div>
 
       <span className="text-xs text-slate-500 mt-2 block">{project}</span>

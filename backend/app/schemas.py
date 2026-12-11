@@ -1,3 +1,6 @@
+from datetime import timezone
+from typing import Any
+
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -212,3 +215,27 @@ class UserLogin(BaseModel):
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
+
+# Audit log response schema
+class AuditLogResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    action: str
+    entity_type: str
+    entity_id: str
+    entity_name: str
+    project_id: str
+    actor_id: Optional[str] = None
+    actor_name: str
+    old_value: Optional[dict[str, Any]] = None
+    new_value: Optional[dict[str, Any]] = None
+    timestamp: datetime
+
+    @field_validator("timestamp")
+    @classmethod
+    def normalize_timestamp(cls, value: datetime) -> datetime:
+        if value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+
+        return value.astimezone(timezone.utc)

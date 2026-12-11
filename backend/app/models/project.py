@@ -64,3 +64,8 @@ class Project(Base):
         back_populates="project",
         cascade="all, delete-orphan",
     )
+    audit_logs = relationship(
+        "AuditLog",
+        back_populates="project",
+        cascade="all, delete-orphan",
+    )
