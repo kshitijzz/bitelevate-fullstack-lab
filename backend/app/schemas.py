@@ -11,7 +11,9 @@ from pydantic import (
 )
 
 from typing import Optional, List
-from datetime import datetime
+
+
+from datetime import date, datetime
 
 from app.models import TaskStatus, ProjectRole
 
@@ -56,7 +58,29 @@ class TaskCreate(BaseModel):
     status: TaskStatus = TaskStatus.TODO
     project_id: str
     priority: str = "MEDIUM"
+    assignee_id: Optional[str] = None
+    labels: List[str] = Field(default_factory=list)
+    due_date: Optional[date] = None
 
+    @field_validator("priority")
+    @classmethod
+    def validate_priority(cls, value: str) -> str:
+        value = value.strip().upper()
+
+        if value not in {"HIGH", "MEDIUM", "LOW"}:
+            raise ValueError("Invalid task priority")
+
+        return value
+
+
+    @field_validator("labels")
+    @classmethod
+    def normalize_labels(cls, values: List[str]) -> List[str]:
+        return list(dict.fromkeys(
+            value.strip().lower()
+            for value in values
+            if value.strip()
+        ))
     @field_validator("status", mode="before")
     @classmethod
     def normalize_status(cls, value):
@@ -70,14 +94,48 @@ class TaskUpdate(BaseModel):
     description: Optional[str] = None
     status: Optional[TaskStatus] = None
     priority: Optional[str] = None
-
+    assignee_id: Optional[str] = None
+    labels: Optional[List[str]] = None
+    due_date: Optional[date] = None
     # Version of the task when the client started editing.
     version: Optional[int] = Field(
         default=None,
         ge=1,
         strict=True,
     )
+    @field_validator("priority")
+    @classmethod
+    def validate_priority(
+        cls,
+        value: Optional[str],
+    ) -> Optional[str]:
 
+        if value is None:
+            return None
+
+        value = value.strip().upper()
+
+        if value not in {"HIGH", "MEDIUM", "LOW"}:
+            raise ValueError("Invalid task priority")
+
+        return value
+
+
+    @field_validator("labels")
+    @classmethod
+    def normalize_labels(
+        cls,
+        values: Optional[List[str]],
+    ) -> Optional[List[str]]:
+
+        if values is None:
+            return None
+
+        return list(dict.fromkeys(
+            value.strip().lower()
+            for value in values
+            if value.strip()
+        ))
     @field_validator("status", mode="before")
     @classmethod
     def normalize_status(cls, value):
@@ -127,7 +185,9 @@ class TaskResponse(BaseModel):
 
     # Current database version
     version: int
-
+    assignee_id: Optional[str] = None
+    labels: List[str] = Field(default_factory=list)
+    due_date: Optional[date] = None
     subtasks: List[SubtaskResponse] = Field(
         default_factory=list
     )
@@ -248,3 +308,19 @@ class AuditLogResponse(BaseModel):
             return value.replace(tzinfo=timezone.utc)
 
         return value.astimezone(timezone.utc)
+
+class FilterAssigneeResponse(BaseModel):
+    id: str
+    name: str
+
+
+class TaskFilterOptionsResponse(BaseModel):
+    current_user_id: str
+
+    assignees: List[FilterAssigneeResponse] = Field(
+        default_factory=list
+    )
+
+    labels: List[str] = Field(
+        default_factory=list
+    )

@@ -4,13 +4,16 @@ from typing import Any, Optional
 from sqlalchemy.orm import Session
 
 from app.models import AuditLog, Task, User
-
+from datetime import date, datetime
 
 def serialize_value(value: Any) -> Any:
-    """Convert enum values into JSON-compatible values."""
+    """Convert values into JSON-compatible values."""
 
     if isinstance(value, Enum):
         return value.value
+
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
 
     return value
 
@@ -23,8 +26,10 @@ def get_task_snapshot(task: Task) -> dict:
         "description": task.description,
         "status": serialize_value(task.status),
         "priority": task.priority,
+        "assignee_id": task.assignee_id,
+        "labels": list(task.labels or []),
+        "due_date": serialize_value(task.due_date),
     }
-
 
 def record_audit_log(
     db: Session,
@@ -84,11 +89,14 @@ def record_task_updated(
     logs = []
 
     action_map = {
-        "status": "TASK_MOVED",
-        "priority": "TASK_PRIORITY_CHANGED",
-        "title": "TASK_UPDATED",
-        "description": "TASK_UPDATED",
-    }
+    "status": "TASK_MOVED",
+    "priority": "TASK_PRIORITY_CHANGED",
+    "title": "TASK_UPDATED",
+    "description": "TASK_UPDATED",
+    "assignee_id": "TASK_UPDATED",
+    "labels": "TASK_UPDATED",
+    "due_date": "TASK_UPDATED",
+     }
 
     for field, old_value in previous_values.items():
 

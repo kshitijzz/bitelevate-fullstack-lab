@@ -1,13 +1,13 @@
-
 from app.core import config
 
 import os
 import logging
 
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from sqlalchemy.orm.exc import StaleDataError
+from app.services.task_filter_service import apply_task_filters
 
 from app.services.audit_service import (
     get_task_snapshot,
@@ -84,6 +84,8 @@ from app.schemas import (
     WorkspaceCreate,
     WorkspaceResponse,
     AuditLogResponse,
+    FilterAssigneeResponse,
+    TaskFilterOptionsResponse,
 )
 
 
@@ -361,6 +363,31 @@ def get_project_activity(
     return activity
 
 
+def validate_task_assignee(
+    db: Session,
+    project_id: str,
+    assignee_id: Optional[str],
+) -> None:
+    """Ensure the assignee belongs to the task's project."""
+
+    if assignee_id is None:
+        return
+
+    membership = (
+        db.query(ProjectMember)
+        .filter(
+            ProjectMember.project_id == project_id,
+            ProjectMember.user_id == assignee_id,
+        )
+        .first()
+    )
+
+    if membership is None:
+        raise HTTPException(
+            status_code=400,
+            detail="Assignee must be a member of the project",
+        )
+
 # Tasks
 @app.post(
     "/api/v1/tasks",
@@ -378,12 +405,21 @@ def create_task(
         allowed_roles=WRITE_ROLES,
     )
 
+    validate_task_assignee(
+        db,
+        task_in.project_id,
+        task_in.assignee_id,
+    )
+
     task = Task(
         title=task_in.title,
         description=task_in.description,
         status=task_in.status,
         priority=task_in.priority,
         project_id=task_in.project_id,
+        assignee_id=task_in.assignee_id,
+        labels=task_in.labels,
+        due_date=task_in.due_date,
     )
 
     try:
@@ -418,6 +454,17 @@ def list_tasks(
     project_id: Optional[str] = None,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
+    priority: Optional[
+        Literal["HIGH", "MEDIUM", "LOW"]
+    ] = Query(None),
+
+    assignee: Optional[str] = Query(None),
+
+    labels: Optional[List[str]] = Query(None),
+
+    due_date: Optional[
+        Literal["overdue", "today", "upcoming"]
+    ] = Query(None),
 ):
     query = (
         db.query(Task)
@@ -445,8 +492,96 @@ def list_tasks(
             Task.project_id == project_id
         )
 
+    query = apply_task_filters(
+        query,
+        current_user_id=current_user.id,
+        priority=priority,
+        assignee=assignee,
+        labels=labels,
+        due_date=due_date,
+    )
+
     return query.all()
 
+@app.get(
+    "/api/v1/tasks/filter-options",
+    response_model=TaskFilterOptionsResponse,
+)
+def get_task_filter_options(
+    project_id: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return filter options from authorized projects."""
+
+    # Find projects accessible to the authenticated user.
+    accessible_projects = (
+        db.query(ProjectMember.project_id)
+        .filter(
+            ProjectMember.user_id == current_user.id,
+            ProjectMember.role.in_(READ_ROLES),
+        )
+    )
+
+    # Optionally restrict options to one project.
+    if project_id:
+        check_project_permission(
+            db=db,
+            project_id=project_id,
+            user_id=current_user.id,
+            allowed_roles=READ_ROLES,
+        )
+
+        accessible_projects = accessible_projects.filter(
+            ProjectMember.project_id == project_id
+        )
+
+    # Retrieve members from accessible projects.
+    assignees = (
+        db.query(User.id, User.name)
+        .join(
+            ProjectMember,
+            ProjectMember.user_id == User.id,
+        )
+        .filter(
+            ProjectMember.project_id.in_(
+                accessible_projects
+            )
+        )
+        .distinct()
+        .order_by(User.name.asc(), User.id.asc())
+        .all()
+    )
+
+    # Retrieve labels from non-deleted tasks.
+    task_labels = (
+        db.query(Task.labels)
+        .filter(
+            Task.project_id.in_(
+                accessible_projects
+            ),
+            Task.deleted_at.is_(None),
+        )
+        .all()
+    )
+
+    unique_labels = sorted({
+        label
+        for (labels,) in task_labels
+        for label in (labels or [])
+    })
+
+    return TaskFilterOptionsResponse(
+        current_user_id=current_user.id,
+        assignees=[
+            FilterAssigneeResponse(
+                id=user_id,
+                name=name,
+            )
+            for user_id, name in assignees
+        ],
+        labels=unique_labels,
+    )
 
 # Cursor-based pagination
 @app.get(
@@ -461,6 +596,18 @@ def list_project_tasks(
     cursor: Optional[str] = None,
     limit: int = Query(default=20, ge=1, le=100),
     db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    priority: Optional[
+        Literal["HIGH", "MEDIUM", "LOW"]
+    ] = Query(None),
+
+    assignee: Optional[str] = Query(None),
+
+    labels: Optional[List[str]] = Query(None),
+
+    due_date: Optional[
+        Literal["overdue", "today", "upcoming"]
+    ] = Query(None),
 ):
     query = (
         db.query(Task)
@@ -469,6 +616,15 @@ def list_project_tasks(
             Task.project_id == project_id,
             Task.deleted_at.is_(None),
         )
+    )
+
+    query = apply_task_filters(
+        query,
+        current_user_id=current_user.id,
+        priority=priority,
+        assignee=assignee,
+        labels=labels,
+        due_date=due_date,
     )
 
     if cursor:
@@ -622,6 +778,20 @@ async def update_task(
 
             if task_up.priority is not None:
                 task.priority = task_up.priority
+
+            if "assignee_id" in task_up.model_fields_set:
+                validate_task_assignee(
+                    db,
+                    task.project_id,
+                    task_up.assignee_id,
+                )
+                task.assignee_id = task_up.assignee_id
+
+            if task_up.labels is not None:
+                task.labels = task_up.labels
+
+            if "due_date" in task_up.model_fields_set:
+                task.due_date = task_up.due_date
 
             # Preserve existing audit logging.
             record_task_updated(

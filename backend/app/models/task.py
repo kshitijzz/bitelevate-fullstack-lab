@@ -7,10 +7,13 @@ from sqlalchemy import (
     Text,
     Integer,
     DateTime,
+    Date,
+    JSON,
     ForeignKey,
     Index,
     Enum as SQLEnum,
 )
+from sqlalchemy.ext.mutable import MutableList
 from sqlalchemy.orm import relationship
 
 from app.models.base import Base, generate_uuid
@@ -27,7 +30,28 @@ class Task(Base):
 
     # Composite index for efficient cursor pagination
     __table_args__ = (
-        Index("ix_tasks_project_id_id", "project_id", "id"),
+    Index(
+        "ix_tasks_project_id_id",
+        "project_id",
+        "id",
+    ),
+    Index(
+        "ix_tasks_project_priority_id",
+        "project_id",
+        "priority",
+        "id",
+    ),
+    Index(
+        "ix_tasks_project_assignee_id",
+        "project_id",
+        "assignee_id",
+        "id",
+    ),
+    Index(
+        "ix_tasks_project_due_date",
+        "project_id",
+        "due_date",
+    ),
     )
 
     id = Column(
@@ -85,6 +109,20 @@ class Task(Base):
         ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
         index=True,
+    )
+
+    # Task labels used for categorization and filtering.
+    labels = Column(
+        MutableList.as_mutable(JSON),
+        nullable=False,
+        default=list,
+    server_default="[]",
+    )
+
+    # Optional task deadline.
+    due_date = Column(
+        Date,
+        nullable=True,
     )
 
     created_at = Column(

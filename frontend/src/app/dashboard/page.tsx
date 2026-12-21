@@ -1,11 +1,19 @@
-
 'use client';
 
 import { apiFetch } from '@/lib/api';
+import { useSearchParams } from 'next/navigation';
+import {
+  hasTaskFilters,
+  matchesTaskFilters,
+  readTaskFilters,
+  writeTaskFilters,
+} from '@/lib/taskFilters';
 
 import React, {
+  Suspense,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -21,6 +29,7 @@ import ProjectWebSocketConnections from '@/components/ProjectWebSocketConnection
 import CreateProjectModal from '@/components/CreateProjectModal';
 import KanbanBoard from '@/components/KanbanBoard';
 import TaskList from '@/components/TaskList';
+import FilterBar from '@/components/FilterBar';
 import ActivityFeedDrawer from '@/components/ActivityFeedDrawer';
 
 import type {
@@ -28,10 +37,14 @@ import type {
   TaskMovedEvent,
   TaskEditingLock,
   TaskEditingLocksByProject,
+  TaskFilters,
+  TaskFilterOptions,
 } from '@/types/task';
 
 import {
+  isTask,
   isTaskMovedEvent,
+  isTaskFilterOptions,
 } from '@/types/task';
 
 import type {
@@ -41,6 +54,15 @@ import type {
 const API_URL = 'http://localhost:8000';
 
 const UNDO_DURATION_MS = 10_000;
+
+const EMPTY_FILTER_OPTIONS: TaskFilterOptions = {
+  current_user_id: '',
+  assignees: [],
+  labels: [],
+};
+
+const taskMetadataInputClass =
+  'w-full rounded-lg border border-slate-800 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-purple-500 focus:outline-none disabled:opacity-50';
 
 // API health monitoring configuration.
 const HEALTH_CHECK_INTERVAL_MS = 5_000;
@@ -72,8 +94,98 @@ interface DeleteToast {
   isRestoring: boolean;
 }
 
+// A Suspense boundary is required for useSearchParams on a
+// prerendered App Router route.
 export default function FullstackDashboard() {
+  return (
+    <Suspense fallback={
+      <div className="min-h-screen bg-slate-950 p-6 text-slate-300">
+        Loading dashboard...
+      </div>
+    }>
+      <DashboardContent />
+    </Suspense>
+  );
+}
+
+function DashboardContent() {
+  const searchParams = useSearchParams();
+  const searchQuery = searchParams?.toString() ?? '';
+
+  // The URL is the source of truth for filtering.
+  const filters = useMemo(
+    () => readTaskFilters(new URLSearchParams(searchQuery)),
+    [searchQuery]
+  );
+
+  const filterQuery = writeTaskFilters(filters).toString();
+  const filtersActive = hasTaskFilters(filters);
   const [tasks, setTasks] = useState<Task[]>([]);
+
+  const [taskScope, setTaskScope] = useState(filterQuery);
+
+  const [filterOptions, setFilterOptions] =
+    useState<TaskFilterOptions>(EMPTY_FILTER_OPTIONS);
+
+  const [filterOptionsError, setFilterOptionsError] =
+    useState(false);
+
+  const [filterOptionsLoading, setFilterOptionsLoading] =
+    useState(true);
+
+  const [filterOptionsRevision, setFilterOptionsRevision] =
+    useState(0);
+
+  const refreshFilterOptions = useCallback(() => {
+    setFilterOptionsRevision((previous) => previous + 1);
+  }, []);
+
+  // Updating browser history preserves unrelated query parameters
+  // and allows bookmarking plus browser back/forward navigation.
+  const handleFiltersChange = useCallback(
+    (next: TaskFilters) => {
+      const current = new URLSearchParams(window.location.search);
+      const currentFilters = readTaskFilters(current);
+
+      // Preserve other filter choices made while Next.js is
+      // still committing the previous search-parameter update.
+      const merged: TaskFilters = !hasTaskFilters(next)
+        ? next
+        : {
+            priority: next.priority !== filters.priority
+              ? next.priority
+              : currentFilters.priority,
+            assignee: next.assignee !== filters.assignee
+              ? next.assignee
+              : currentFilters.assignee,
+            due_date: next.due_date !== filters.due_date
+              ? next.due_date
+              : currentFilters.due_date,
+            labels: [
+              ...currentFilters.labels.filter((label) =>
+                !filters.labels.includes(label) || next.labels.includes(label)
+              ),
+              ...next.labels.filter((label) => !filters.labels.includes(label)),
+            ],
+          };
+
+      const query = writeTaskFilters(merged, current).toString();
+      const url =
+        window.location.pathname +
+        (query ? '?' + query : '') +
+        window.location.hash;
+
+      const previousUrl =
+        window.location.pathname +
+        window.location.search +
+        window.location.hash;
+
+      if (url !== previousUrl) {
+        window.history.pushState(null, '', url);
+      }
+    },
+    [filters]
+  );
 
   // Shared editing state; KanbanBoard will consume this in the next step.
   const [editingTask, setEditingTask] = useState<{
@@ -81,8 +193,17 @@ export default function FullstackDashboard() {
     task_id: string;
   } | null>(null);
 
-const [editingLocksByProject, setEditingLocksByProject] =
-  useState<TaskEditingLocksByProject>({});
+  // Reset the parent accumulation as well as each TaskList cursor.
+  // Updating state during a render of this same component avoids
+  // committing a frame containing results from the previous filter.
+  if (taskScope !== filterQuery) {
+    setTaskScope(filterQuery);
+    setTasks([]);
+    setEditingTask(null);
+  }
+
+  const [editingLocksByProject, setEditingLocksByProject] =
+    useState<TaskEditingLocksByProject>({});
 
   const handleEditingLocksChange = useCallback(
     (projectId: string, locks: TaskEditingLock[]) => {
@@ -109,6 +230,18 @@ const [editingLocksByProject, setEditingLocksByProject] =
 
   const [newTaskPriority, setNewTaskPriority] =
     useState<TaskPriority>('MEDIUM');
+
+  const [newTaskLabels, setNewTaskLabels] = useState('');
+  const [newTaskDueDate, setNewTaskDueDate] = useState('');
+  const [newTaskAssignee, setNewTaskAssignee] = useState('');
+
+  const [projectOptions, setProjectOptions] = useState<{
+    projectId: string;
+    options: TaskFilterOptions;
+  } | null>(null);
+
+  const [projectOptionsError, setProjectOptionsError] =
+    useState(false);
 
   const [apiStatus, setApiStatus] =
     useState<boolean | null>(null);
@@ -168,6 +301,18 @@ const [editingLocksByProject, setEditingLocksByProject] =
     useRef(new Map<string, number>());
 
   const projectRequestVersion = useRef(0);
+
+  // Backend performs the filtering before pagination.
+  // This guard additionally handles optimistic edits, restores and
+  // locally created tasks that no longer match the active view.
+  const visibleTasks = useMemo(() => {
+    const projectIds = new Set(projects.map((project) => project.id));
+
+    return tasks.filter((task) =>
+      projectIds.has(task.project_id) &&
+      matchesTaskFilters(task, filters, filterOptions.current_user_id)
+    );
+  }, [tasks, projects, filters, filterOptions.current_user_id]);
 
   const activityProject = projects.find(
     (project) => project.id === activityProjectId
@@ -249,6 +394,63 @@ const [editingLocksByProject, setEditingLocksByProject] =
       })
     );
 
+    // A completed task can become overdue again when reopened.
+    // It may not be present in the loaded filtered pages, so fetch
+    // that one task rather than reloading the whole dashboard.
+    const activeFilters = readTaskFilters(
+      new URLSearchParams(window.location.search)
+    );
+
+    if (
+      activeFilters.due_date === 'overdue' &&
+      event.old_status === 'DONE' &&
+      event.new_status !== 'DONE'
+    ) {
+      void (async () => {
+        try {
+          const response = await apiFetch(
+            `${API_URL}/api/v1/tasks/${encodeURIComponent(
+              event.task_id
+            )}/editing-context`,
+            { cache: 'no-store' }
+          );
+
+          if (!response.ok) return;
+
+          const data = await response.json();
+
+          if (
+            !isTask(data.task) ||
+            data.task.project_id !== event.project_id ||
+            latestTaskMovements.current.get(event.task_id) !== event ||
+            deletedTaskIds.current.has(event.task_id) ||
+            deletedProjectIds.current.has(event.project_id)
+          ) {
+            return;
+          }
+
+          const task: Task = data.task;
+          const currentFilters = readTaskFilters(
+            new URLSearchParams(window.location.search)
+          );
+
+          if (!matchesTaskFilters(task, currentFilters, data.current_user_id)) {
+            return;
+          }
+
+          setTasks((previous) => {
+            const existing = previous.find((item) => item.id === task.id);
+            if (existing && existing.version >= task.version) {
+              return previous;
+            }
+            return [...previous.filter((item) => item.id !== task.id), task];
+          });
+        } catch (error) {
+          console.warn('Unable to refresh reopened task:', error);
+        }
+      })();
+    }
+
     // Refresh the activity feed for remote movements.
     refreshActivity();
   },
@@ -283,17 +485,114 @@ const [editingLocksByProject, setEditingLocksByProject] =
       project.role === 'MEMBER'
     );
 
-    if (!canWrite || !tasks.some(
+    if (!canWrite || !visibleTasks.some(
       (task) => task.id === editingTask.task_id &&
         task.project_id === editingTask.project_id
     )) {
       setEditingTask(null);
     }
-  }, [editingTask, projects, tasks]);
+  }, [editingTask, projects, visibleTasks]);
 
   const hasSelectedProject = writableProjects.some(
     (project) => project.id === selectedProjectId
   );
+
+  // Load options across all authorized projects, not just the
+  // currently paginated tasks. Refresh after metadata-producing
+  // mutations, project changes, or reconnecting.
+  useEffect(() => {
+    if (!projectsLoaded || apiStatus !== true) return;
+
+    const controller = new AbortController();
+    let disposed = false;
+
+    async function fetchOptions() {
+      setFilterOptionsLoading(true);
+      setFilterOptionsError(false);
+
+      try {
+        const response = await apiFetch(
+          `${API_URL}/api/v1/tasks/filter-options`,
+          { signal: controller.signal, cache: 'no-store' }
+        );
+        if (!response.ok) throw new Error('Failed to load filter options');
+        const data: unknown = await response.json();
+        if (!isTaskFilterOptions(data)) throw new Error('Invalid filter options');
+        if (!disposed) setFilterOptions(data);
+      } catch (error) {
+        if (!disposed && !controller.signal.aborted) {
+          console.warn('Filter options could not be loaded:', error);
+          setFilterOptionsError(true);
+        }
+      } finally {
+        if (!disposed) setFilterOptionsLoading(false);
+      }
+    }
+
+    void fetchOptions();
+
+    return () => {
+      disposed = true;
+      controller.abort();
+    };
+  }, [projects, projectsLoaded, apiStatus, filterOptionsRevision]);
+
+  // The new-task form must use members of the selected project
+  // because the backend validates project membership on assignment.
+  useEffect(() => {
+    if (!hasSelectedProject || apiStatus !== true) return;
+
+    const controller = new AbortController();
+    let disposed = false;
+    setProjectOptionsError(false);
+
+    async function fetchProjectOptions() {
+      try {
+        const params = new URLSearchParams({
+          project_id: selectedProjectId,
+        });
+
+        const response = await apiFetch(
+          `${API_URL}/api/v1/tasks/filter-options?${params}`,
+          { signal: controller.signal, cache: 'no-store' }
+        );
+
+        if (!response.ok) throw new Error('Failed to load project members');
+
+        const data: unknown = await response.json();
+        if (!isTaskFilterOptions(data)) throw new Error('Invalid project options');
+
+        if (!disposed) {
+          setProjectOptions({
+            projectId: selectedProjectId,
+            options: data,
+          });
+        }
+      } catch (error) {
+        if (!disposed && !controller.signal.aborted) {
+          setProjectOptionsError(true);
+          console.warn('Project members could not be loaded:', error);
+        }
+      }
+    }
+
+    void fetchProjectOptions();
+
+    return () => {
+      disposed = true;
+      controller.abort();
+    };
+  }, [
+    hasSelectedProject,
+    selectedProjectId,
+    apiStatus,
+    filterOptionsRevision,
+  ]);
+
+  const availableProjectMembers =
+    projectOptions?.projectId === selectedProjectId
+      ? projectOptions.options.assignees
+      : [];
 
   // Fetch projects without clearing existing data
   // during temporary backend failures.
@@ -718,6 +1017,8 @@ const [editingLocksByProject, setEditingLocksByProject] =
 
       deletedTaskIds.current.add(task.id);
 
+      refreshFilterOptions();
+
       setTasks((previous) =>
         previous.filter(
           (item) => item.id !== task.id
@@ -851,6 +1152,11 @@ const [editingLocksByProject, setEditingLocksByProject] =
 
       deletedTaskIds.current.delete(taskId);
 
+      // Do not let an old saved movement overwrite a restored task.
+      latestTaskMovements.current.delete(taskId);
+
+      refreshFilterOptions();
+
       setTasks((previous) => [
         ...previous.filter(
           (task) => task.id !== taskId
@@ -907,6 +1213,14 @@ const [editingLocksByProject, setEditingLocksByProject] =
       return;
     }
 
+    if (
+      newTaskAssignee &&
+      !availableProjectMembers.some((member) => member.id === newTaskAssignee)
+    ) {
+      setTaskError('Please choose an assignee from the selected project.');
+      return;
+    }
+
     setIsAddingTask(true);
 
     try {
@@ -924,6 +1238,14 @@ const [editingLocksByProject, setEditingLocksByProject] =
             status: 'TODO',
             project_id: selectedProjectId,
             priority: newTaskPriority,
+            assignee_id: newTaskAssignee || null,
+            labels: Array.from(new Set(
+              newTaskLabels
+                .split(',')
+                .map((label) => label.trim().toLowerCase())
+                .filter(Boolean)
+            )),
+            due_date: newTaskDueDate || null,
           }),
         }
       );
@@ -954,6 +1276,10 @@ const [editingLocksByProject, setEditingLocksByProject] =
       setNewTaskTitle('');
 
       setNewTaskPriority('MEDIUM');
+      setNewTaskAssignee('');
+      setNewTaskLabels('');
+      setNewTaskDueDate('');
+      refreshFilterOptions();
 
     } catch (error) {
       console.error(
@@ -1191,7 +1517,7 @@ const [editingLocksByProject, setEditingLocksByProject] =
 
           <form
             onSubmit={addTask}
-            className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-900 p-4 lg:flex-row"
+            className="flex flex-wrap items-end gap-3 rounded-xl border border-slate-800 bg-slate-900 p-4"
           >
 
             {/* Task title */}
@@ -1221,11 +1547,12 @@ const [editingLocksByProject, setEditingLocksByProject] =
                 isAddingTask ||
                 writableProjects.length === 0
               }
-              onChange={(event) =>
-                setSelectedProjectId(
-                  event.target.value
-                )
-              }
+              onChange={(event) => {
+                setSelectedProjectId(event.target.value);
+                setNewTaskAssignee('');
+                setProjectOptions(null);
+                setProjectOptionsError(false);
+              }}
               className="rounded-lg border border-slate-800 bg-slate-950 px-4 py-2 text-sm text-slate-100 focus:border-purple-500 focus:outline-none disabled:opacity-50 lg:max-w-56"
             >
 
@@ -1273,6 +1600,63 @@ const [editingLocksByProject, setEditingLocksByProject] =
 
             </select>
 
+            {/* Optional task metadata */}
+            <label className="flex min-w-44 flex-col gap-1 text-xs text-slate-400">
+              Assignee
+              <select
+                aria-label="Task assignee"
+                value={newTaskAssignee}
+                onChange={(event) => setNewTaskAssignee(event.target.value)}
+                disabled={
+                  isAddingTask ||
+                  !hasSelectedProject ||
+                  projectOptions?.projectId !== selectedProjectId
+                }
+                className={taskMetadataInputClass}
+              >
+                <option value="">Unassigned</option>
+                {availableProjectMembers.map((member) => (
+                  <option key={member.id} value={member.id}>
+                    {member.name}
+                    {member.id === projectOptions?.options.current_user_id
+                      ? ' (Me)'
+                      : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label className="flex min-w-44 flex-1 flex-col gap-1 text-xs text-slate-400">
+              Labels
+              <input
+                type="text"
+                aria-label="Task labels"
+                placeholder="backend, bug"
+                value={newTaskLabels}
+                onChange={(event) => setNewTaskLabels(event.target.value)}
+                disabled={isAddingTask}
+                className={taskMetadataInputClass}
+              />
+            </label>
+
+            <label className="flex min-w-40 flex-col gap-1 text-xs text-slate-400">
+              Due date
+              <input
+                type="date"
+                aria-label="Task due date"
+                value={newTaskDueDate}
+                onChange={(event) => setNewTaskDueDate(event.target.value)}
+                disabled={isAddingTask}
+                className={taskMetadataInputClass + ' [color-scheme:dark]'}
+              />
+            </label>
+
+            {projectOptionsError && (
+              <p className="w-full text-xs text-amber-300">
+                Unable to load project members. You can still create an unassigned task.
+              </p>
+            )}
+
             {/* Submit button */}
             <button
               type="submit"
@@ -1307,17 +1691,51 @@ const [editingLocksByProject, setEditingLocksByProject] =
 
         </div>
 
-        {/* Kanban board */}
-     <KanbanBoard
-      tasks={tasks}
-      projects={projects}
-      setTasks={setTasks}
-      onDeleteTask={deleteTask}
-      onActivityChange={refreshActivity}
-      latestTaskMovements={latestTaskMovements}
-      editingLocksByProject={editingLocksByProject}
-      onEditingTaskChange={setEditingTask}
-      />
+        {/* Multi-criteria filters, shared through URL search params */}
+        <FilterBar
+          filters={filters}
+          options={filterOptions}
+          onChange={handleFiltersChange}
+        />
+
+        {filterOptionsLoading && projectsLoaded && (
+          <p role="status" className="text-xs text-slate-400">
+            Loading filter options...
+          </p>
+        )}
+
+        {filterOptionsError && (
+          <div role="alert" className="flex items-center gap-2 text-sm text-amber-300">
+            Could not load assignees and labels.
+            <button
+              type="button"
+              onClick={refreshFilterOptions}
+              className="underline hover:text-white"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
+        {filtersActive && (
+          <p className="text-sm text-slate-400" aria-live="polite">
+            {visibleTasks.length} matching task{visibleTasks.length === 1 ? '' : 's'} loaded
+          </p>
+        )}
+
+        {/* Keep the underlying state for local optimistic updates and rollback. */}
+        <KanbanBoard
+          tasks={visibleTasks}
+          projects={projects}
+          setTasks={setTasks}
+          onDeleteTask={deleteTask}
+          onActivityChange={refreshActivity}
+          latestTaskMovements={latestTaskMovements}
+          editingLocksByProject={editingLocksByProject}
+          onEditingTaskChange={setEditingTask}
+          assignees={filterOptions.assignees}
+          filtersActive={filtersActive}
+        />
 
         {/* Paginated project task lists */}
         <div className="space-y-2">
@@ -1325,9 +1743,10 @@ const [editingLocksByProject, setEditingLocksByProject] =
           {projects.map((project) => (
 
             <TaskList
-              key={project.id}
+              key={`${project.id}:${filterQuery}`}
               projectId={project.id}
               projectName={project.name}
+              filterQuery={filterQuery}
               onTasksLoaded={handleTasksLoaded}
             />
 

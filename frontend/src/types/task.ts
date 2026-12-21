@@ -26,6 +26,11 @@ export interface Task {
   updated_at?: string;
   version: number;
   subtasks: Subtask[];
+
+  // Task filtering metadata
+  assignee_id: string | null;
+  labels: string[];
+  due_date: string | null;
 }
 
 export interface TaskPaginationResponse {
@@ -33,6 +38,40 @@ export interface TaskPaginationResponse {
   next_cursor: string | null;
   has_more: boolean;
 }
+
+// ==========================================
+// MULTI-CRITERIA TASK FILTERING
+// ==========================================
+
+export type DueDateFilter =
+  | 'overdue'
+  | 'today'
+  | 'upcoming';
+
+export interface TaskFilters {
+  priority: TaskPriority | '';
+  assignee: string;
+  labels: string[];
+  due_date: DueDateFilter | '';
+}
+
+export interface FilterAssignee {
+  id: string;
+  name: string;
+}
+
+export interface TaskFilterOptions {
+  current_user_id: string;
+  assignees: FilterAssignee[];
+  labels: string[];
+}
+
+export const EMPTY_TASK_FILTERS: TaskFilters = {
+  priority: '',
+  assignee: '',
+  labels: [],
+  due_date: '',
+};
 
 // ==========================================
 // REAL-TIME TASK MOVEMENT
@@ -188,6 +227,7 @@ export function isTaskStatus(
   );
 }
 
+// Validate task priority.
 export function isTaskPriority(
   value: unknown
 ): value is TaskPriority {
@@ -195,6 +235,17 @@ export function isTaskPriority(
     value === 'HIGH' ||
     value === 'MEDIUM' ||
     value === 'LOW'
+  );
+}
+
+// Validate due date filter.
+export function isDueDateFilter(
+  value: unknown
+): value is DueDateFilter {
+  return (
+    value === 'overdue' ||
+    value === 'today' ||
+    value === 'upcoming'
   );
 }
 
@@ -219,6 +270,33 @@ function isOptionalTimestamp(
       typeof value === 'string' &&
       Number.isFinite(Date.parse(value))
     )
+  );
+}
+
+// Validate nullable calendar dates (YYYY-MM-DD).
+function isNullableDate(
+  value: unknown
+): boolean {
+  if (value === null) {
+    return true;
+  }
+
+  if (
+    typeof value !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(value)
+  ) {
+    return false;
+  }
+
+  const timestamp = Date.parse(
+    `${value}T00:00:00Z`
+  );
+
+  return (
+    Number.isFinite(timestamp) &&
+    new Date(timestamp)
+      .toISOString()
+      .slice(0, 10) === value
   );
 }
 
@@ -261,7 +339,52 @@ export function isTask(
     isOptionalTimestamp(value.created_at) &&
     isOptionalTimestamp(value.updated_at) &&
     Array.isArray(value.subtasks) &&
-    value.subtasks.every(isSubtask)
+    value.subtasks.every(isSubtask) &&
+
+    // Validate task filtering metadata.
+    (
+      value.assignee_id === null ||
+      isNonEmptyString(value.assignee_id)
+    ) &&
+    Array.isArray(value.labels) &&
+    value.labels.every(
+      (label: unknown) =>
+        isNonEmptyString(label)
+    ) &&
+    isNullableDate(value.due_date)
+  );
+}
+
+// ==========================================
+// FILTER OPTIONS RESPONSE VALIDATION
+// ==========================================
+
+export function isFilterAssignee(
+  value: unknown
+): value is FilterAssignee {
+  if (!isRecord(value)) {
+    return false;
+  }
+
+  return (
+    isNonEmptyString(value.id) &&
+    isNonEmptyString(value.name)
+  );
+}
+
+export function isTaskFilterOptions(
+  value: unknown
+): value is TaskFilterOptions {
+  if (!isRecord(value)) {
+    return false;
+  }
+
+  return (
+    isNonEmptyString(value.current_user_id) &&
+    Array.isArray(value.assignees) &&
+    value.assignees.every(isFilterAssignee) &&
+    Array.isArray(value.labels) &&
+    value.labels.every(isNonEmptyString)
   );
 }
 
