@@ -15,6 +15,16 @@ export interface Subtask {
   task_id: string;
 }
 
+export interface HighlightPart {
+  text: string;
+  matched: boolean;
+}
+
+export interface TaskSearchHighlight {
+  title: HighlightPart[];
+  description: HighlightPart[] | null;
+}
+
 export interface Task {
   id: string;
   title: string;
@@ -26,6 +36,7 @@ export interface Task {
   updated_at?: string;
   version: number;
   subtasks: Subtask[];
+  search_highlight?: TaskSearchHighlight | null;
 
   // Task filtering metadata
   assignee_id: string | null;

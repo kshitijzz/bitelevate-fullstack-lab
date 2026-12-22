@@ -3,11 +3,17 @@ from app.core import config
 import os
 import logging
 
+
+
 from datetime import datetime, timezone
 from typing import List, Literal, Optional
 
 from sqlalchemy.orm.exc import StaleDataError
 from app.services.task_filter_service import apply_task_filters
+from app.services.task_search_service import (
+    TaskSearchResponse,
+    search_task_results,
+)
 
 from app.services.audit_service import (
     get_task_snapshot,
@@ -502,6 +508,65 @@ def list_tasks(
     )
 
     return query.all()
+
+@app.get(
+    "/api/v1/tasks/search",
+    response_model=List[TaskSearchResponse],
+)
+def search_tasks(
+    q: str = Query(..., min_length=1, max_length=200),
+    project_id: Optional[str] = None,
+    limit: int = Query(100, ge=1, le=100),
+    highlight: bool = Query(False),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    priority: Optional[Literal["HIGH", "MEDIUM", "LOW"]] = Query(None),
+    assignee: Optional[str] = Query(None),
+    labels: Optional[List[str]] = Query(None),
+    due_date: Optional[Literal["overdue", "today", "upcoming"]] = Query(None),
+):
+    """Search authorized, non-deleted tasks by relevance."""
+    search_text = q.strip()
+    if not search_text:
+        return []
+
+    if db.get_bind().dialect.name != "postgresql":
+        raise HTTPException(
+            status_code=501,
+            detail="Full-text search requires PostgreSQL",
+        )
+
+    query = (
+        db.query(Task)
+        .join(ProjectMember, ProjectMember.project_id == Task.project_id)
+        .options(selectinload(Task.subtasks))
+        .filter(
+            Task.deleted_at.is_(None),
+            ProjectMember.user_id == current_user.id,
+            ProjectMember.role.in_(READ_ROLES),
+        )
+    )
+
+    if project_id:
+        check_project_permission(
+            db=db,
+            project_id=project_id,
+            user_id=current_user.id,
+            allowed_roles=READ_ROLES,
+        )
+        query = query.filter(Task.project_id == project_id)
+
+    query = apply_task_filters(
+        query,
+        current_user_id=current_user.id,
+        priority=priority,
+        assignee=assignee,
+        labels=labels,
+        due_date=due_date,
+    )
+
+    return search_task_results(query, search_text, limit, highlight)
+
 
 @app.get(
     "/api/v1/tasks/filter-options",

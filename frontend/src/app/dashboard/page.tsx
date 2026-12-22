@@ -30,6 +30,7 @@ import CreateProjectModal from '@/components/CreateProjectModal';
 import KanbanBoard from '@/components/KanbanBoard';
 import TaskList from '@/components/TaskList';
 import FilterBar from '@/components/FilterBar';
+import TaskSearchBar from '@/components/TaskSearchBar';
 import ActivityFeedDrawer from '@/components/ActivityFeedDrawer';
 
 import type {
@@ -119,10 +120,35 @@ function DashboardContent() {
   );
 
   const filterQuery = writeTaskFilters(filters).toString();
-  const filtersActive = hasTaskFilters(filters);
+  const searchText = (searchParams?.get('q') ?? '').trim().slice(0, 200);
+  const searchActive = Boolean(searchText);
+  const viewScope = JSON.stringify([filterQuery, searchText]);
+  const filtersActive = hasTaskFilters(filters) || searchActive;
+  const [searchData, setSearchData] = useState<{
+    scope: string;
+    results: Task[];
+  } | null>(null);
+  const [searchLoading, setSearchLoading] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [searchRetry, setSearchRetry] = useState(0);
+
+  const handleSearchChange = useCallback((query: string) => {
+    const params = new URLSearchParams(window.location.search);
+    const normalized = query.trim().slice(0, 200);
+    if (normalized) params.set('q', normalized);
+    else params.delete('q');
+    const suffix = params.toString();
+    const nextUrl = window.location.pathname +
+      (suffix ? '?' + suffix : '') + window.location.hash;
+    const currentUrl = window.location.pathname +
+      window.location.search + window.location.hash;
+    if (nextUrl !== currentUrl) {
+      window.history.replaceState(null, '', nextUrl);
+    }
+  }, []);
   const [tasks, setTasks] = useState<Task[]>([]);
 
-  const [taskScope, setTaskScope] = useState(filterQuery);
+  const [taskScope, setTaskScope] = useState(viewScope);
 
   const [filterOptions, setFilterOptions] =
     useState<TaskFilterOptions>(EMPTY_FILTER_OPTIONS);
@@ -196,10 +222,13 @@ function DashboardContent() {
   // Reset the parent accumulation as well as each TaskList cursor.
   // Updating state during a render of this same component avoids
   // committing a frame containing results from the previous filter.
-  if (taskScope !== filterQuery) {
-    setTaskScope(filterQuery);
+  if (taskScope !== viewScope) {
+    setTaskScope(viewScope);
     setTasks([]);
     setEditingTask(null);
+    setSearchData(null);
+    setSearchLoading(false);
+    setSearchError(null);
   }
 
   const [editingLocksByProject, setEditingLocksByProject] =
@@ -302,17 +331,124 @@ function DashboardContent() {
 
   const projectRequestVersion = useRef(0);
 
-  // Backend performs the filtering before pagination.
-  // This guard additionally handles optimistic edits, restores and
-  // locally created tasks that no longer match the active view.
+  // Search is global across authorized projects, not just loaded pages.
+  // The server owns stemming, ranking and filter evaluation.
+  useEffect(() => {
+    if (!searchActive || !projectsLoaded || apiStatus !== true) return;
+
+    const controller = new AbortController();
+    let disposed = false;
+    const stillCurrent = () => {
+      const url = new URLSearchParams(window.location.search);
+      const currentQuery = (url.get('q') ?? '').trim().slice(0, 200);
+      const currentFilters = writeTaskFilters(readTaskFilters(url)).toString();
+      return !disposed && !controller.signal.aborted &&
+        JSON.stringify([currentFilters, currentQuery]) === viewScope;
+    };
+
+    setSearchLoading(true);
+    setSearchError(null);
+
+    async function fetchSearch() {
+      try {
+        const params = new URLSearchParams(filterQuery);
+        params.set('q', searchText);
+        params.set('limit', '100');
+        params.set('highlight', 'true');
+
+        const response = await apiFetch(
+          `${API_URL}/api/v1/tasks/search?${params}`,
+          { signal: controller.signal, cache: 'no-store' }
+        );
+        if (!response.ok) {
+          throw new Error(`Search failed (HTTP ${response.status})`);
+        }
+        const data: unknown = await response.json();
+        if (!Array.isArray(data) || !data.every(isTask)) {
+          throw new Error('Invalid search response');
+        }
+        if (!stillCurrent()) return;
+
+        const results: Task[] = data
+          .filter((task) =>
+            !deletedTaskIds.current.has(task.id) &&
+            !deletedProjectIds.current.has(task.project_id)
+          )
+          .map((task) => {
+            const latest = latestTaskMovements.current.get(task.id);
+            if (latest && latest.project_id === task.project_id &&
+                (!task.updated_at || Date.parse(latest.updated_at) > Date.parse(task.updated_at))) {
+              return { ...task, status: latest.new_status, updated_at: latest.updated_at };
+            }
+            return task;
+          });
+
+        // Preserve a newer local or WebSocket update on a stale response.
+        setTasks((previous) => {
+          const current = new Map(previous.map((task) => [task.id, task]));
+          return results.map((result) => {
+            const existing = current.get(result.id);
+            if (existing && (
+              existing.version > result.version ||
+              (existing.updated_at && result.updated_at &&
+                Date.parse(existing.updated_at) > Date.parse(result.updated_at))
+            )) {
+              return existing;
+            }
+            return result;
+          });
+        });
+        setSearchData({ scope: viewScope, results });
+      } catch (error) {
+        if (stillCurrent()) {
+          console.error('Task search failed:', error);
+          setSearchError('Could not search tasks. Please try again.');
+        }
+      } finally {
+        if (stillCurrent()) setSearchLoading(false);
+      }
+    }
+
+    void fetchSearch();
+    return () => {
+      disposed = true;
+      controller.abort();
+    };
+  }, [
+    searchActive, searchText, filterQuery, viewScope,
+    projects, projectsLoaded, apiStatus, activityRefreshKey,
+    filterOptionsRevision, searchRetry,
+  ]);
+
+  // Search membership and ordering come from PostgreSQL. Do not insert
+  // freshly created/restored unrelated tasks into a search result.
   const visibleTasks = useMemo(() => {
     const projectIds = new Set(projects.map((project) => project.id));
-
-    return tasks.filter((task) =>
+    const eligible = (task: Task) =>
       projectIds.has(task.project_id) &&
-      matchesTaskFilters(task, filters, filterOptions.current_user_id)
-    );
-  }, [tasks, projects, filters, filterOptions.current_user_id]);
+      matchesTaskFilters(task, filters, filterOptions.current_user_id);
+
+    if (!searchActive) return tasks.filter(eligible);
+    if (searchData?.scope !== viewScope) return [];
+
+    const current = new Map(tasks.map((task) => [task.id, task]));
+    return searchData.results.flatMap((result) => {
+      const task = current.get(result.id);
+      if (!task || !eligible(task)) return [];
+
+      // An edit can invalidate an earlier highlight. Never render it
+      // against different text while waiting for the next search response.
+      const unchangedText = task.title === result.title &&
+        task.description === result.description;
+      return [{
+        ...task,
+        search_highlight: unchangedText ? result.search_highlight : null,
+      }];
+    });
+  }, [
+    tasks, projects, filters, filterOptions.current_user_id,
+    searchActive, searchData, viewScope,
+  ]);
 
   const activityProject = projects.find(
     (project) => project.id === activityProjectId
@@ -1691,6 +1827,8 @@ function DashboardContent() {
 
         </div>
 
+        {/* PostgreSQL full-text search, synchronized with the URL */}
+        <TaskSearchBar value={searchText} onChange={handleSearchChange} />
         {/* Multi-criteria filters, shared through URL search params */}
         <FilterBar
           filters={filters}
@@ -1717,7 +1855,29 @@ function DashboardContent() {
           </div>
         )}
 
-        {filtersActive && (
+        {searchActive ? (
+          <div className="space-y-2 text-sm text-slate-400" aria-live="polite">
+            {apiStatus === false ? (
+              <p>Search is unavailable while the API is offline.</p>
+            ) : searchError ? (
+              <p role="alert" className="text-red-400">
+                {searchError}{' '}
+                <button type="button" className="underline" onClick={() => setSearchRetry((n) => n + 1)}>
+                  Retry
+                </button>
+              </p>
+            ) : searchLoading || searchData?.scope !== viewScope ? (
+              <p role="status">Searching tasks...</p>
+            ) : (
+              <p>
+                {visibleTasks.length === 0
+                  ? 'No matching tasks found.'
+                  : `${visibleTasks.length} matching task${visibleTasks.length === 1 ? '' : 's'}`}
+                {searchData.results.length === 100 && ' · Showing up to 100 results. Refine your search to narrow them.'}
+              </p>
+            )}
+          </div>
+        ) : filtersActive && (
           <p className="text-sm text-slate-400" aria-live="polite">
             {visibleTasks.length} matching task{visibleTasks.length === 1 ? '' : 's'} loaded
           </p>
@@ -1737,22 +1897,20 @@ function DashboardContent() {
           filtersActive={filtersActive}
         />
 
-        {/* Paginated project task lists */}
-        <div className="space-y-2">
-
-          {projects.map((project) => (
-
-            <TaskList
-              key={`${project.id}:${filterQuery}`}
-              projectId={project.id}
-              projectName={project.name}
-              filterQuery={filterQuery}
-              onTasksLoaded={handleTasksLoaded}
-            />
-
-          ))}
-
-        </div>
+        {/* Normal cursor pagination resumes when search is cleared. */}
+        {!searchActive && (
+          <div className="space-y-2">
+            {projects.map((project) => (
+              <TaskList
+                key={`${project.id}:${filterQuery}`}
+                projectId={project.id}
+                projectName={project.name}
+                filterQuery={filterQuery}
+                onTasksLoaded={handleTasksLoaded}
+              />
+            ))}
+          </div>
+        )}
 
       </main>
 

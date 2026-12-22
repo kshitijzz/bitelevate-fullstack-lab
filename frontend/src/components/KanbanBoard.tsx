@@ -815,6 +815,7 @@ export default function KanbanBoard({
                       >
                         <TaskCard
                           title={task.title}
+                          searchHighlight={task.search_highlight}
                           project={getProjectName(
                             task.project_id
                           )}
