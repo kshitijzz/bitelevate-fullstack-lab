@@ -8,9 +8,46 @@ const REFRESH_COOKIE = 'refresh_token';
 
 const secure = process.env.NODE_ENV === 'production';
 
+// Allow 10 MiB file content plus multipart headers and boundaries.
+const MAX_MULTIPART_BYTES = 11 * 1024 * 1024;
+
 type RouteContext = {
   params: Promise<{ path: string[] }>;
 };
+
+class PayloadTooLarge extends Error {}
+
+async function readBoundedMultipart(request: NextRequest): Promise<Uint8Array> {
+  const declared = request.headers.get('content-length');
+  if (declared && Number(declared) > MAX_MULTIPART_BYTES) {
+    throw new PayloadTooLarge();
+  }
+  const reader = request.body?.getReader();
+  if (!reader) return new Uint8Array(0);
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > MAX_MULTIPART_BYTES) {
+        await reader.cancel().catch(() => {});
+        throw new PayloadTooLarge();
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const result = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    result.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return result;
+}
 
 async function handler(
   request: NextRequest,
@@ -22,8 +59,18 @@ async function handler(
   const isLogin = endpoint === 'auth/login';
   const isRegister = endpoint === 'auth/register';
   const isRefresh = endpoint === 'auth/refresh';
-
   const isPublic = isLogin || isRegister || isRefresh;
+
+  const isAttachmentUpload =
+    request.method === 'POST' &&
+    path.length === 3 &&
+    path[0] === 'tasks' && path[2] === 'attachments';
+
+  const isAttachmentDownload =
+    request.method === 'GET' &&
+    path.length === 5 &&
+    path[0] === 'tasks' && path[2] === 'attachments' &&
+    path[4] === 'download';
 
   const allowedRoots = [
     'workspaces',
@@ -100,12 +147,21 @@ async function handler(
     request.nextUrl.search;
 
   try {
+    let body: BodyInit | undefined;
+    if (!['GET', 'HEAD'].includes(request.method)) {
+      if (isAttachmentUpload || contentType?.toLowerCase().startsWith('multipart/form-data')) {
+        // Preserve exact bytes and the original multipart boundary.
+        const bytes = await readBoundedMultipart(request);
+        body = new Uint8Array(bytes).buffer;
+      } else {
+        body = await request.text();
+      }
+    }
+
     const backendResponse = await fetch(url, {
       method: request.method,
       headers,
-      body: ['GET', 'HEAD'].includes(request.method)
-        ? undefined
-        : await request.text(),
+      body,
       cache: 'no-store',
       redirect: 'error',
     });
@@ -167,6 +223,21 @@ async function handler(
       return response;
     }
 
+    if (isAttachmentDownload && backendResponse.ok) {
+      const responseHeaders = new Headers({
+        'Content-Type': backendResponse.headers.get('content-type') || 'application/octet-stream',
+        'Cache-Control': 'private, no-store',
+        'X-Content-Type-Options': 'nosniff',
+        'Content-Disposition': backendResponse.headers.get('content-disposition') || 'attachment',
+      });
+
+      // Stream binary downloads instead of decoding them as text.
+      return new NextResponse(backendResponse.body, {
+        status: backendResponse.status,
+        headers: responseHeaders,
+      });
+    }
+
     const response = new NextResponse(
       backendResponse.status === 204
         ? null
@@ -190,6 +261,13 @@ async function handler(
     return response;
 
   } catch (error) {
+    if (error instanceof PayloadTooLarge) {
+      return NextResponse.json(
+        { detail: 'Upload request exceeds the size limit' },
+        { status: 413 }
+      );
+    }
+
     console.error('Backend proxy error:', error);
 
     return NextResponse.json(

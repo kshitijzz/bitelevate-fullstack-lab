@@ -3,7 +3,9 @@ from app.core import config
 import os
 import logging
 
-
+from app.api.v1.endpoints.attachments import (
+    router as attachments_router,
+)
 
 from datetime import datetime, timezone
 from typing import List, Literal, Optional
@@ -134,6 +136,9 @@ app.include_router(auth_router)
 
 # WebSocket router
 app.include_router(websocket_router)
+
+# Task attachment router
+app.include_router(attachments_router)
 
 
 # Secure authentication validation error handling

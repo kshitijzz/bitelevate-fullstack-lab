@@ -324,3 +324,14 @@ class TaskFilterOptionsResponse(BaseModel):
     labels: List[str] = Field(
         default_factory=list
     )
+
+class TaskAttachmentResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    task_id: str
+    uploaded_by: Optional[str] = None
+    filename: str
+    content_type: str
+    size_bytes: int
+    created_at: datetime

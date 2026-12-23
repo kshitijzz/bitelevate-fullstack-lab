@@ -159,3 +159,8 @@ class Task(Base):
         back_populates="task",
         cascade="all, delete-orphan",
     )
+    attachments = relationship(
+        "TaskAttachment",
+        back_populates="task",
+        cascade="all, delete-orphan",
+    )

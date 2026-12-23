@@ -1,6 +1,7 @@
 'use client';
 
 import { apiFetch } from '@/lib/api';
+import TaskAttachments from '@/components/TaskAttachments';
 import { useState, useEffect, useRef } from 'react';
 import type { FormEvent } from 'react';
 
@@ -990,6 +991,12 @@ export default function TaskModal({
             {error}
           </p>
         )}
+
+        <TaskAttachments
+          key={task.id}
+          taskId={task.id}
+          canEdit={canEdit}
+        />
 
         {/* Modal footer */}
         <div className="mt-6 flex justify-end">
