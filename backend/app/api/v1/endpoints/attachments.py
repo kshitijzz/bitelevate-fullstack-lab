@@ -1,6 +1,6 @@
 import logging
 from pathlib import PurePosixPath
-from urllib.parse import quote
+
 
 from botocore.exceptions import BotoCoreError, ClientError
 
@@ -9,10 +9,11 @@ from fastapi import (
     Depends,
     File,
     HTTPException,
+    Response,
     UploadFile,
     status,
 )
-from fastapi.responses import StreamingResponse
+
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -26,7 +27,10 @@ from app.api.deps import (
 from app.core import storage
 from app.database import get_db
 from app.models import Task, TaskAttachment, User
-from app.schemas import TaskAttachmentResponse
+from app.schemas import (
+    TaskAttachmentResponse,
+    TaskAttachmentDownloadResponse,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -191,13 +195,17 @@ def list_attachments(
 
 @router.get(
     "/{task_id}/attachments/{attachment_id}/download",
+    response_model=TaskAttachmentDownloadResponse,
 )
 def download_attachment(
     task_id: str,
     attachment_id: str,
+    response: Response,
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
+    # Verify that the task exists and the user
+    # belongs to the associated project.
     get_authorized_task(
         task_id,
         current_user,
@@ -205,6 +213,8 @@ def download_attachment(
         READ_ROLES,
     )
 
+    # Prevent access to attachments belonging
+    # to another task.
     attachment = (
         db.query(TaskAttachment)
         .filter(
@@ -221,44 +231,27 @@ def download_attachment(
         )
 
     try:
-        result = storage.download_file(
-            attachment.object_key
+        url = storage.generate_presigned_url(
+            file_key=attachment.object_key,
+            expires_in=storage.PRESIGNED_URL_EXPIRATION,
+            filename=attachment.filename,
         )
 
     except (BotoCoreError, ClientError):
-        logger.exception("Attachment download failed")
+        logger.exception(
+            "Attachment download URL generation failed"
+        )
 
         raise HTTPException(
             status_code=503,
             detail="File storage is temporarily unavailable",
         )
 
-    body = result["Body"]
+    # Prevent signed credentials from being cached.
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
 
-    def stream_file():
-        try:
-            yield from body.iter_chunks(
-                chunk_size=64 * 1024
-            )
-        finally:
-            body.close()
-
-    encoded_filename = quote(
-        attachment.filename,
-        safe="",
-    )
-
-    return StreamingResponse(
-        stream_file(),
-        media_type=attachment.content_type,
-        headers={
-            "Content-Disposition": (
-                f"attachment; filename*=UTF-8''{encoded_filename}"
-            ),
-            "Content-Length": str(
-                result["ContentLength"]
-            ),
-            "Cache-Control": "private, no-store",
-            "X-Content-Type-Options": "nosniff",
-        },
+    return TaskAttachmentDownloadResponse(
+        url=url,
+        expires_in=storage.PRESIGNED_URL_EXPIRATION,
     )

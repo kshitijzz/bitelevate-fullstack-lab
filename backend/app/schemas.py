@@ -335,3 +335,7 @@ class TaskAttachmentResponse(BaseModel):
     content_type: str
     size_bytes: int
     created_at: datetime
+
+class TaskAttachmentDownloadResponse(BaseModel):
+    url: str
+    expires_in: int = Field(gt=0, le=900)

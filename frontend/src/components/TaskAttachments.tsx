@@ -183,34 +183,75 @@ export default function TaskAttachments({ taskId, canEdit }: Props) {
   }
 
   async function download(attachment: Attachment) {
-    if (downloadRef.current) return;
-    const controller = new AbortController();
-    downloadRef.current = controller;
-    setDownloading(attachment.id);
-    setError(null);
-    try {
-      const response = await apiFetch(
-        `${endpoint}/${encodeURIComponent(attachment.id)}/download`,
-        { signal: controller.signal },
+  if (downloadRef.current) return;
+
+  const controller = new AbortController();
+
+  downloadRef.current = controller;
+  setDownloading(attachment.id);
+  setError(null);
+
+  try {
+    const response = await apiFetch(
+      `${endpoint}/${encodeURIComponent(attachment.id)}/download`,
+      { signal: controller.signal },
+    );
+
+    if (!response.ok) {
+      const data = await response.json().catch(() => null);
+
+      throw new Error(
+        errorDetail(data, 'Could not download attachment.')
       );
-      if (!response.ok) throw new Error('Could not download attachment.');
-      const blob = await response.blob();
-      if (controller.signal.aborted) return;
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = attachment.filename;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
-    } catch (err) {
-      if (!controller.signal.aborted) setError(err instanceof Error ? err.message : 'Download failed.');
-    } finally {
-      if (downloadRef.current === controller) downloadRef.current = null;
-      if (!controller.signal.aborted) setDownloading(null);
+    }
+
+    const data: {
+      url: string;
+      expires_in: number;
+    } = await response.json();
+
+    if (controller.signal.aborted) return;
+
+    if (typeof data.url !== 'string') {
+      throw new Error('Invalid download URL.');
+    }
+
+    const signedUrl = new URL(data.url);
+
+    if (!['http:', 'https:'].includes(signedUrl.protocol)) {
+      throw new Error('Invalid download URL protocol.');
+    }
+
+    // Download directly from private S3 / MinIO storage.
+    const anchor = document.createElement('a');
+
+    anchor.href = signedUrl.href;
+    anchor.download = attachment.filename;
+    anchor.referrerPolicy = 'no-referrer';
+    anchor.rel = 'noopener noreferrer';
+
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+
+  } catch (err) {
+    if (!controller.signal.aborted) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Download failed.'
+      );
+    }
+  } finally {
+    if (downloadRef.current === controller) {
+      downloadRef.current = null;
+    }
+
+    if (!controller.signal.aborted) {
+      setDownloading(null);
     }
   }
+}
 
   const disabled = loading || !!upload || !!listError;
 

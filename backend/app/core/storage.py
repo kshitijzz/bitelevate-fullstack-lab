@@ -3,6 +3,8 @@ from functools import lru_cache
 from typing import BinaryIO
 from uuid import uuid4
 
+from urllib.parse import quote
+
 import boto3
 from botocore.config import Config
 from fastapi import HTTPException, UploadFile
@@ -13,6 +15,7 @@ from app.core import config
 
 MAX_FILE_SIZE = 10 * 1024 * 1024
 MAX_IMAGE_PIXELS = 25_000_000
+PRESIGNED_URL_EXPIRATION = 900
 
 ALLOWED_MIME_TYPES = {
     "image/jpeg": ".jpg",
@@ -181,4 +184,67 @@ def delete_file(object_key: str) -> None:
     get_s3_client().delete_object(
         Bucket=get_bucket_name(),
         Key=object_key,
+    )
+
+@lru_cache(maxsize=1)
+def get_presigned_s3_client():
+    endpoint = os.getenv("S3_PUBLIC_ENDPOINT_URL")
+
+    if not endpoint:
+        return get_s3_client()
+
+    options = {
+        "endpoint_url": endpoint,
+        "region_name": os.getenv("S3_REGION", "us-east-1"),
+        "config": Config(
+            signature_version="s3v4",
+            s3={"addressing_style": "path"},
+        ),
+    }
+
+    access_key = os.getenv("S3_ACCESS_KEY")
+    secret_key = os.getenv("S3_SECRET_KEY")
+
+    if access_key or secret_key:
+        options["aws_access_key_id"] = access_key
+        options["aws_secret_access_key"] = secret_key
+
+    return boto3.client("s3", **options)
+
+
+def generate_presigned_url(
+    file_key: str,
+    expires_in: int = PRESIGNED_URL_EXPIRATION,
+    *,
+    filename: str | None = None,
+) -> str:
+    """Generate a temporary GET URL for a private S3 object."""
+
+    if not file_key:
+        raise ValueError("File key must not be empty")
+
+    if not 1 <= expires_in <= PRESIGNED_URL_EXPIRATION:
+        raise ValueError(
+            "Expiration must be between 1 and 900 seconds"
+        )
+
+    disposition = "attachment"
+
+    if filename:
+        encoded_filename = quote(filename, safe="")
+
+        disposition = (
+            f"attachment; filename*=UTF-8''{encoded_filename}"
+        )
+
+    return get_presigned_s3_client().generate_presigned_url(
+        ClientMethod="get_object",
+        Params={
+            "Bucket": get_bucket_name(),
+            "Key": file_key,
+            "ResponseContentDisposition": disposition,
+            "ResponseCacheControl": "private, no-store",
+        },
+        ExpiresIn=expires_in,
+        HttpMethod="GET",
     )

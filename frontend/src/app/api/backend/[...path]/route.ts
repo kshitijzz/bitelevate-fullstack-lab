@@ -66,11 +66,7 @@ async function handler(
     path.length === 3 &&
     path[0] === 'tasks' && path[2] === 'attachments';
 
-  const isAttachmentDownload =
-    request.method === 'GET' &&
-    path.length === 5 &&
-    path[0] === 'tasks' && path[2] === 'attachments' &&
-    path[4] === 'download';
+
 
   const allowedRoots = [
     'workspaces',
@@ -222,22 +218,6 @@ async function handler(
 
       return response;
     }
-
-    if (isAttachmentDownload && backendResponse.ok) {
-      const responseHeaders = new Headers({
-        'Content-Type': backendResponse.headers.get('content-type') || 'application/octet-stream',
-        'Cache-Control': 'private, no-store',
-        'X-Content-Type-Options': 'nosniff',
-        'Content-Disposition': backendResponse.headers.get('content-disposition') || 'attachment',
-      });
-
-      // Stream binary downloads instead of decoding them as text.
-      return new NextResponse(backendResponse.body, {
-        status: backendResponse.status,
-        headers: responseHeaders,
-      });
-    }
-
     const response = new NextResponse(
       backendResponse.status === 204
         ? null
