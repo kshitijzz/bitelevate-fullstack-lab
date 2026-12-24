@@ -1,14 +1,19 @@
-version: '3.8'
-
 services:
   backend:
     build: ./backend
     ports:
       - "8000:8000"
     environment:
-      - DATABASE_URL=postgresql://sprintpulse:sprintpulse_pass@db:5432/sprintpulse_db
+      - DATABASE_URL=postgresql+psycopg://sprintpulse:sprintpulse_pass@db:5432/sprintpulse_db
+      - S3_ENDPOINT_URL=http://minio:9000
+      - S3_PUBLIC_ENDPOINT_URL=http://localhost:9000
+      - S3_ACCESS_KEY=${MINIO_ROOT_USER:-sprintpulse_admin}
+      - S3_SECRET_KEY=${MINIO_ROOT_PASSWORD:-sprintpulse_local_password}
+      - S3_BUCKET_NAME=sprintpulse-attachments
+      - S3_REGION=us-east-1
     depends_on:
       - db
+      - minio
 
   frontend:
     build: ./frontend
@@ -30,5 +35,23 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data
 
+  minio:
+    build:
+      context: .
+      dockerfile: Dockerfile.minio
+    image: sprintpulse-minio:local
+    container_name: sprintpulse-minio
+    command: server /data --console-address ":9001"
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:-sprintpulse_admin}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-sprintpulse_local_password}
+    volumes:
+      - minio_data:/data
+
 volumes:
   postgres_data:
+  minio_data:
