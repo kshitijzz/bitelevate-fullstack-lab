@@ -201,7 +201,14 @@ export default function TaskModal({
   // Close modal using the Escape key.
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key !== 'Escape') return;
+      // Escape belongs to the topmost modal while an attachment is open.
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        document.querySelector('dialog[data-attachment-lightbox][open]')
+      ) {
+        return;
+      }
 
       if (savingRef.current) return;
 

@@ -1,7 +1,13 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Download, FileText, Paperclip, UploadCloud } from 'lucide-react';
+import { Download, FileText, Image as ImageIcon, Paperclip, UploadCloud } from 'lucide-react';
+import AttachmentLightbox, {
+  isPreviewableImage,
+  requestAttachmentUrl,
+  startAttachmentDownload,
+} from '@/components/AttachmentLightbox';
+
 import { apiFetch, refreshSession } from '@/lib/api';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024;
@@ -94,6 +100,7 @@ export default function TaskAttachments({ taskId, canEdit }: Props) {
   const [dragging, setDragging] = useState(false);
   const [upload, setUpload] = useState<{ name: string; progress: number } | null>(null);
   const [downloading, setDownloading] = useState<string | null>(null);
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const uploadRef = useRef<AbortController | null>(null);
   const downloadRef = useRef<AbortController | null>(null);
@@ -183,75 +190,29 @@ export default function TaskAttachments({ taskId, canEdit }: Props) {
   }
 
   async function download(attachment: Attachment) {
-  if (downloadRef.current) return;
+    if (downloadRef.current) return;
 
-  const controller = new AbortController();
+    const controller = new AbortController();
+    downloadRef.current = controller;
+    setDownloading(attachment.id);
+    setError(null);
 
-  downloadRef.current = controller;
-  setDownloading(attachment.id);
-  setError(null);
-
-  try {
-    const response = await apiFetch(
-      `${endpoint}/${encodeURIComponent(attachment.id)}/download`,
-      { signal: controller.signal },
-    );
-
-    if (!response.ok) {
-      const data = await response.json().catch(() => null);
-
-      throw new Error(
-        errorDetail(data, 'Could not download attachment.')
+    try {
+      const url = await requestAttachmentUrl(
+        endpoint, attachment.id, 'download', controller.signal,
       );
-    }
-
-    const data: {
-      url: string;
-      expires_in: number;
-    } = await response.json();
-
-    if (controller.signal.aborted) return;
-
-    if (typeof data.url !== 'string') {
-      throw new Error('Invalid download URL.');
-    }
-
-    const signedUrl = new URL(data.url);
-
-    if (!['http:', 'https:'].includes(signedUrl.protocol)) {
-      throw new Error('Invalid download URL protocol.');
-    }
-
-    // Download directly from private S3 / MinIO storage.
-    const anchor = document.createElement('a');
-
-    anchor.href = signedUrl.href;
-    anchor.download = attachment.filename;
-    anchor.referrerPolicy = 'no-referrer';
-    anchor.rel = 'noopener noreferrer';
-
-    document.body.appendChild(anchor);
-    anchor.click();
-    anchor.remove();
-
-  } catch (err) {
-    if (!controller.signal.aborted) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Download failed.'
-      );
-    }
-  } finally {
-    if (downloadRef.current === controller) {
-      downloadRef.current = null;
-    }
-
-    if (!controller.signal.aborted) {
-      setDownloading(null);
+      if (!controller.signal.aborted) {
+        startAttachmentDownload(url, attachment.filename);
+      }
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : 'Download failed.');
+      }
+    } finally {
+      if (downloadRef.current === controller) downloadRef.current = null;
+      if (!controller.signal.aborted) setDownloading(null);
     }
   }
-}
 
   const disabled = loading || !!upload || !!listError;
 
@@ -325,11 +286,33 @@ export default function TaskAttachments({ taskId, canEdit }: Props) {
       <ul className="mt-3 space-y-2">
         {attachments.map(attachment => (
           <li key={attachment.id} className="flex items-center gap-3 rounded-lg border border-slate-800 bg-slate-950 p-3">
-            <FileText className="h-5 w-5 shrink-0 text-purple-400" />
-            <div className="min-w-0 flex-1">
-              <p className="break-all text-sm text-slate-200">{attachment.filename}</p>
-              <p className="text-xs text-slate-400">{formatSize(attachment.size_bytes)}</p>
-            </div>
+            {isPreviewableImage(attachment) ? (
+              <button
+                type="button"
+                onClick={(event) => {
+                  // Preserve the exact trigger for focus restoration after close.
+                  event.currentTarget.focus({ preventScroll: true });
+                  setPreviewId(attachment.id);
+                }}
+                aria-label={`Preview ${attachment.filename}`}
+                aria-haspopup="dialog"
+                className="flex min-w-0 flex-1 items-center gap-3 rounded text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-purple-400"
+              >
+                <ImageIcon className="h-5 w-5 shrink-0 text-purple-400" aria-hidden="true" />
+                <div className="min-w-0">
+                  <p className="break-all text-sm text-purple-300 hover:underline">{attachment.filename}</p>
+                  <p className="text-xs text-slate-400">{formatSize(attachment.size_bytes)} · Preview image</p>
+                </div>
+              </button>
+            ) : (
+              <>
+                <FileText className="h-5 w-5 shrink-0 text-purple-400" aria-hidden="true" />
+                <div className="min-w-0 flex-1">
+                  <p className="break-all text-sm text-slate-200">{attachment.filename}</p>
+                  <p className="text-xs text-slate-400">{formatSize(attachment.size_bytes)}</p>
+                </div>
+              </>
+            )}
             <button type="button" onClick={() => void download(attachment)} disabled={downloading !== null}
               aria-label={`Download ${attachment.filename}`}
               className="rounded p-2 text-slate-300 hover:bg-slate-800 disabled:opacity-50">
@@ -338,6 +321,15 @@ export default function TaskAttachments({ taskId, canEdit }: Props) {
           </li>
         ))}
       </ul>
+      {previewId !== null && (
+        <AttachmentLightbox
+          endpoint={endpoint}
+          attachments={attachments}
+          selectedId={previewId}
+          onSelect={setPreviewId}
+          onClose={() => setPreviewId(null)}
+        />
+      )}
     </section>
   );
 }

@@ -1,7 +1,6 @@
 import logging
 from pathlib import PurePosixPath
 
-
 from botocore.exceptions import BotoCoreError, ClientError
 
 from fastapi import (
@@ -13,7 +12,6 @@ from fastapi import (
     UploadFile,
     status,
 )
-
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
@@ -193,28 +191,16 @@ def list_attachments(
     )
 
 
-@router.get(
-    "/{task_id}/attachments/{attachment_id}/download",
-    response_model=TaskAttachmentDownloadResponse,
-)
-def download_attachment(
+def get_authorized_attachment(
     task_id: str,
     attachment_id: str,
-    response: Response,
-    db: Session = Depends(get_db),
-    current_user: User = Depends(get_current_user),
-):
-    # Verify that the task exists and the user
-    # belongs to the associated project.
-    get_authorized_task(
-        task_id,
-        current_user,
-        db,
-        READ_ROLES,
-    )
+    db: Session,
+    current_user: User,
+) -> TaskAttachment:
+    # Verify task access before looking up its attachment.
+    get_authorized_task(task_id, current_user, db, READ_ROLES)
 
-    # Prevent access to attachments belonging
-    # to another task.
+    # Bind the attachment to the requested task to prevent cross-task access.
     attachment = (
         db.query(TaskAttachment)
         .filter(
@@ -229,6 +215,24 @@ def download_attachment(
             status_code=404,
             detail="Attachment not found",
         )
+
+    return attachment
+
+
+@router.get(
+    "/{task_id}/attachments/{attachment_id}/download",
+    response_model=TaskAttachmentDownloadResponse,
+)
+def download_attachment(
+    task_id: str,
+    attachment_id: str,
+    response: Response,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    attachment = get_authorized_attachment(
+        task_id, attachment_id, db, current_user
+    )
 
     try:
         url = storage.generate_presigned_url(
@@ -248,6 +252,55 @@ def download_attachment(
         )
 
     # Prevent signed credentials from being cached.
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+
+    return TaskAttachmentDownloadResponse(
+        url=url,
+        expires_in=storage.PRESIGNED_URL_EXPIRATION,
+    )
+
+
+@router.get(
+    "/{task_id}/attachments/{attachment_id}/preview",
+    response_model=TaskAttachmentDownloadResponse,
+)
+def preview_attachment(
+    task_id: str,
+    attachment_id: str,
+    response: Response,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Return a short-lived inline URL for an authorized raster image."""
+    attachment = get_authorized_attachment(
+        task_id, attachment_id, db, current_user
+    )
+
+    # Use verified MIME metadata, not the filename or client-supplied input.
+    if attachment.content_type not in storage.IMAGE_FORMATS.values():
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Only JPEG, PNG, WEBP and GIF images can be previewed",
+        )
+
+    try:
+        url = storage.generate_presigned_url(
+            file_key=attachment.object_key,
+            expires_in=storage.PRESIGNED_URL_EXPIRATION,
+            filename=attachment.filename,
+            inline=True,
+            content_type=attachment.content_type,
+        )
+
+    except (BotoCoreError, ClientError):
+        logger.exception("Attachment preview URL generation failed")
+
+        raise HTTPException(
+            status_code=503,
+            detail="File storage is temporarily unavailable",
+        )
+
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
 

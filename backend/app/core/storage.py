@@ -186,6 +186,7 @@ def delete_file(object_key: str) -> None:
         Key=object_key,
     )
 
+
 @lru_cache(maxsize=1)
 def get_presigned_s3_client():
     endpoint = os.getenv("S3_PUBLIC_ENDPOINT_URL")
@@ -217,9 +218,14 @@ def generate_presigned_url(
     expires_in: int = PRESIGNED_URL_EXPIRATION,
     *,
     filename: str | None = None,
+    inline: bool = False,
+    content_type: str | None = None,
 ) -> str:
-    """Generate a temporary GET URL for a private S3 object."""
+    """Generate a temporary GET URL for a private S3 object.
 
+    Downloads remain the default. Only validated raster image types
+    may be rendered inline; PDFs and other types are download-only.
+    """
     if not file_key:
         raise ValueError("File key must not be empty")
 
@@ -228,23 +234,33 @@ def generate_presigned_url(
             "Expiration must be between 1 and 900 seconds"
         )
 
-    disposition = "attachment"
+    if inline and content_type not in IMAGE_FORMATS.values():
+        raise ValueError("Only supported raster images can be previewed")
+
+    disposition = "inline" if inline else "attachment"
 
     if filename:
         encoded_filename = quote(filename, safe="")
-
         disposition = (
-            f"attachment; filename*=UTF-8''{encoded_filename}"
+            f"{disposition}; filename*=UTF-8''{encoded_filename}"
         )
+
+    params = {
+        "Bucket": get_bucket_name(),
+        "Key": file_key,
+        "ResponseContentDisposition": disposition,
+        "ResponseCacheControl": "private, no-store",
+    }
+
+    # The image MIME type comes from verified database metadata, not
+    # a user-supplied query parameter.
+    if inline:
+        assert content_type is not None
+        params["ResponseContentType"] = content_type
 
     return get_presigned_s3_client().generate_presigned_url(
         ClientMethod="get_object",
-        Params={
-            "Bucket": get_bucket_name(),
-            "Key": file_key,
-            "ResponseContentDisposition": disposition,
-            "ResponseCacheControl": "private, no-store",
-        },
+        Params=params,
         ExpiresIn=expires_in,
         HttpMethod="GET",
     )
