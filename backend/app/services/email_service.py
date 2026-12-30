@@ -4,6 +4,7 @@ import os
 import smtplib
 import ssl
 
+from datetime import date
 from email.message import EmailMessage
 from email.utils import formataddr
 from pathlib import Path
@@ -98,17 +99,8 @@ def render_task_assignment_email(
         task_url=build_task_url(task),
     )
 
-
-def send_task_assignment_email(
-    task: Task,
-    assignee: User,
-    assigner: User,
-) -> bool:
-    """Send an assignment notification through SMTP."""
-
-    if not env_bool("EMAIL_ENABLED"):
-        logger.info("Email notifications are disabled")
-        return False
+def send_email_message(message: EmailMessage) -> None:
+    """Send an email using the configured SMTP server."""
 
     smtp_host = os.getenv("SMTP_HOST", "localhost")
     smtp_port = int(os.getenv("SMTP_PORT", "1025"))
@@ -123,6 +115,49 @@ def send_task_assignment_email(
         raise ValueError(
             "SMTP_USE_TLS and SMTP_USE_SSL cannot both be enabled"
         )
+
+    context = ssl.create_default_context()
+
+    if use_ssl:
+        connection = smtplib.SMTP_SSL(
+            smtp_host,
+            smtp_port,
+            timeout=smtp_timeout,
+            context=context,
+        )
+    else:
+        connection = smtplib.SMTP(
+            smtp_host,
+            smtp_port,
+            timeout=smtp_timeout,
+        )
+
+    with connection as smtp:
+
+        if use_tls:
+            smtp.starttls(context=context)
+
+        if smtp_username:
+            smtp.login(
+                smtp_username,
+                smtp_password,
+            )
+
+        smtp.send_message(message)
+
+
+def send_task_assignment_email(
+    task: Task,
+    assignee: User,
+    assigner: User,
+) -> bool:
+    """Send an assignment notification through SMTP."""
+
+    if not env_bool("EMAIL_ENABLED"):
+        logger.info("Email notifications are disabled")
+        return False
+
+
 
     sender_email = os.getenv(
         "SMTP_FROM_EMAIL",
@@ -164,38 +199,118 @@ def send_task_assignment_email(
         subtype="html",
     )
 
-    context = ssl.create_default_context()
-
-    if use_ssl:
-        connection = smtplib.SMTP_SSL(
-            smtp_host,
-            smtp_port,
-            timeout=smtp_timeout,
-            context=context,
-        )
-    else:
-        connection = smtplib.SMTP(
-            smtp_host,
-            smtp_port,
-            timeout=smtp_timeout,
-        )
-
-    with connection as smtp:
-        if use_tls:
-            smtp.starttls(context=context)
-
-        if smtp_username:
-            smtp.login(
-                smtp_username,
-                smtp_password,
-            )
-
-        smtp.send_message(message)
+    send_email_message(message)
 
     logger.info(
         "Task assignment email sent: task_id=%s assignee_id=%s",
         task.id,
         assignee.id,
+    )
+
+    return True
+
+def send_overdue_digest_email(
+    user: User,
+    tasks: list[Task],
+    today: date,
+) -> bool:
+    """Send a summary of approaching and overdue deadlines."""
+
+    if not env_bool("EMAIL_ENABLED"):
+        return False
+
+    if not tasks:
+        return False
+
+    task_items = []
+
+    for task in tasks:
+
+        if task.due_date < today:
+            deadline_status = "Overdue"
+
+        elif task.due_date == today:
+            deadline_status = "Due today"
+
+        else:
+            deadline_status = "Due tomorrow"
+
+        task_items.append({
+            "title": task.title,
+            "priority": task.priority,
+            "due_date": task.due_date.isoformat(),
+            "deadline_status": deadline_status,
+            "url": build_task_url(task),
+        })
+
+    sender_email = os.getenv(
+        "SMTP_FROM_EMAIL",
+        "notifications@sprintpulse.local",
+    )
+
+    sender_name = os.getenv(
+        "SMTP_FROM_NAME",
+        "SprintPulse",
+    )
+
+    message = EmailMessage()
+
+    task_count = len(task_items)
+    task_label = "task" if task_count == 1 else "tasks"
+
+    message["Subject"] = (
+        f"SprintPulse: Daily task reminder ({task_count} {task_label})"
+    )
+
+    message["From"] = formataddr(
+        (sender_name, sender_email)
+    )
+
+    message["To"] = user.email
+
+    plain_text = [
+        f"Hi {user.name},",
+        "",
+        "Here are your approaching and overdue deadlines:",
+        "",
+    ]
+
+    for item in task_items:
+        plain_text.append(
+            f"{item['title']} - "
+            f"{item['deadline_status']} "
+            f"({item['due_date']})"
+        )
+
+        plain_text.append(item["url"])
+        plain_text.append("")
+
+    plain_text.append("SprintPulse")
+
+    message.set_content("\n".join(plain_text))
+
+    template = template_env.get_template(
+        "overdue_digest.html"
+    )
+
+    html = template.render(
+    user_name=user.name,
+    tasks=task_items,
+    task_count=task_count,
+    today=today.isoformat(),
+    )
+
+    message.add_alternative(
+        html,
+        subtype="html",
+    )
+
+    send_email_message(message)
+
+    logger.info(
+        "Overdue digest sent: user_id=%s task_count=%s",
+        user.id,
+        len(tasks),
     )
 
     return True

@@ -5,11 +5,20 @@ from celery import Celery
 
 import smtplib
 
+from collections import defaultdict
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+from app.models.task import TaskStatus
+
+from celery.schedules import crontab
+
 from app.database import SessionLocal
 from app.models import Task, User, ProjectMember
 
 from app.services.email_service import (
     send_task_assignment_email,
+    send_overdue_digest_email,
 )
 
 # Load environment variables before configuring Celery.
@@ -29,6 +38,11 @@ CELERY_RESULT_BACKEND = os.getenv(
     "redis://localhost:6379/1",
 )
 
+CELERY_TIMEZONE = os.getenv(
+    "CELERY_TIMEZONE",
+    "UTC",
+)
+
 
 celery_app = Celery(
     "sprintpulse",
@@ -44,7 +58,7 @@ celery_app.conf.update(
     accept_content=["json"],
 
     # Use consistent timestamps.
-    timezone="UTC",
+    timezone=CELERY_TIMEZONE,
     enable_utc=True,
 
     # Retry broker connections during worker startup.
@@ -70,6 +84,14 @@ celery_app.conf.update(
 
     # Avoid reserving excessive jobs per worker process.
     worker_prefetch_multiplier=1,
+
+    # Daily deadline reminder schedule.
+    beat_schedule={
+        "daily-overdue-task-digest": {
+            "task": "app.core.worker.send_daily_overdue_digest",
+            "schedule": crontab(hour=9, minute=0),
+        },
+    },
 )
 
 
@@ -188,3 +210,88 @@ def dispatch_task_assignment_email(
             "task_id": task_id,
             "status": "sent" if sent else "disabled",
         }
+
+def get_overdue_tasks(db, today):
+    """Find incomplete tasks due tomorrow or earlier."""
+
+    tomorrow = today + timedelta(days=1)
+
+    return (
+        db.query(Task, User)
+        .join(User, User.id == Task.assignee_id)
+        .join(
+            ProjectMember,
+            (ProjectMember.project_id == Task.project_id)
+            & (ProjectMember.user_id == User.id),
+        )
+        .filter(
+            Task.due_date.isnot(None),
+            Task.due_date <= tomorrow,
+            Task.status != TaskStatus.DONE,
+            Task.deleted_at.is_(None),
+        )
+        .order_by(Task.due_date.asc(), Task.id.asc())
+        .all()
+    )
+
+
+@celery_app.task(
+    name="app.core.worker.send_daily_overdue_digest"
+)
+def send_daily_overdue_digest() -> dict:
+    """Send a daily deadline digest to eligible users."""
+
+    today = datetime.now(
+        ZoneInfo(CELERY_TIMEZONE)
+    ).date()
+
+    grouped_tasks = defaultdict(list)
+
+    sent_count = 0
+    failed_count = 0
+    skipped_count = 0
+
+    with SessionLocal() as db:
+
+        records = get_overdue_tasks(db, today)
+
+        for task, user in records:
+            grouped_tasks[user.id].append((task, user))
+
+        for user_id, items in grouped_tasks.items():
+
+            user = items[0][1]
+            tasks = [task for task, _ in items]
+
+            try:
+                sent = send_overdue_digest_email(
+                    user,
+                    tasks,
+                    today,
+                )
+
+                if sent:
+                    sent_count += 1
+                else:
+                    skipped_count += 1
+
+            except Exception:
+                failed_count += 1
+
+                logger.exception(
+                    "Failed to send overdue digest: user_id=%s",
+                    user_id,
+                )
+
+    result = {
+        "date": today.isoformat(),
+        "total_tasks": len(records),
+        "total_users": len(grouped_tasks),
+        "emails_sent": sent_count,
+        "emails_failed": failed_count,
+        "emails_skipped": skipped_count,
+    }
+
+    logger.info("Daily overdue digest completed: %s", result)
+
+    return result

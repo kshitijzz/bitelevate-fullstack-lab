@@ -76,11 +76,44 @@ services:
     environment:
       - CELERY_BROKER_URL=redis://redis:6379/0
       - CELERY_RESULT_BACKEND=redis://redis:6379/1
+      - CELERY_TIMEZONE=${CELERY_TIMEZONE:-UTC}
+      - DATABASE_URL=postgresql+psycopg://sprintpulse:sprintpulse_pass@db:5432/sprintpulse_db
+
+      # Email configuration
+      - EMAIL_ENABLED=${EMAIL_ENABLED:-false}
+      - SMTP_HOST=${SMTP_HOST:-mailpit}
+      - SMTP_PORT=${SMTP_PORT:-1025}
+      - SMTP_USERNAME=${SMTP_USERNAME:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - SMTP_USE_TLS=${SMTP_USE_TLS:-false}
+      - SMTP_USE_SSL=${SMTP_USE_SSL:-false}
+      - SMTP_TIMEOUT=${SMTP_TIMEOUT:-10}
+      - SMTP_FROM_EMAIL=${SMTP_FROM_EMAIL:-notifications@sprintpulse.local}
+      - SMTP_FROM_NAME=${SMTP_FROM_NAME:-SprintPulse}
+      - FRONTEND_URL=${FRONTEND_URL:-http://localhost:3000}
     depends_on:
       redis:
         condition: service_healthy
+      db:
+        condition: service_started
+
+  beat:
+    build: ./backend
+    command: celery -A app.core.worker:celery_app beat --loglevel=info --schedule=/var/lib/celery/celerybeat-schedule
+    restart: unless-stopped
+    environment:
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/1
+      - CELERY_TIMEZONE=${CELERY_TIMEZONE:-UTC}
+      - DATABASE_URL=postgresql+psycopg://sprintpulse:sprintpulse_pass@db:5432/sprintpulse_db
+    depends_on:
+      redis:
+        condition: service_healthy
+    volumes:
+      - celery_beat_data:/var/lib/celery
 
 volumes:
   postgres_data:
   minio_data:
   redis_data:
+  celery_beat_data:
