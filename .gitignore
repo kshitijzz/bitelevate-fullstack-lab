@@ -14,10 +14,19 @@ __pycache__/
 
 # Environment
 .env
-.env.local
+.env.*
+!.env.example
 
 # IDEs & OS
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Frontend dependencies and build
+frontend/node_modules/
+frontend/.next/
+frontend/test-output.css
+
+# Backend virtual environment
+backend/venv/
