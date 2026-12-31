@@ -4,7 +4,9 @@ import os
 from celery import Celery
 
 import smtplib
-
+from app.services.report_service import (
+    process_sprint_report,
+)
 from collections import defaultdict
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -295,3 +297,25 @@ def send_daily_overdue_digest() -> dict:
     logger.info("Daily overdue digest completed: %s", result)
 
     return result
+
+# ============================================================
+# Asynchronous sprint report generation
+# ============================================================
+
+@celery_app.task(
+    name="app.core.worker.generate_sprint_report",
+    track_started=True,
+    ignore_result=False,
+)
+def generate_sprint_report(
+    report_id: str,
+) -> dict:
+    """
+    Generate and store a sprint report asynchronously.
+
+    PostgreSQL is the source of truth for report status.
+    """
+
+    return process_sprint_report(
+        report_id
+    )

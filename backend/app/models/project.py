@@ -69,3 +69,9 @@ class Project(Base):
         back_populates="project",
         cascade="all, delete-orphan",
     )
+    sprint_reports = relationship(
+        "SprintReport",
+        back_populates="project",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )

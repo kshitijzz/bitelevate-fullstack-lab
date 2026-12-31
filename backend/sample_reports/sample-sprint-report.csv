@@ -1,0 +1,31 @@
+﻿SprintPulse Sprint Report
+Project,SprintPulse Demo Project
+Project ID,demo-project
+Generated At,2026-12-31T06:01:58.349808+00:00
+Period Start,2026-12-17T06:01:58.349808+00:00
+Period End,2026-12-31T06:01:58.349808+00:00
+
+Metric,Value
+Total Tasks,10
+Total Completed,5
+Total In Progress,2
+Total To Do,3
+Completion Rate (%),50.0
+Velocity (14 Days),5
+Average Lead Time (Days),4.4
+Overdue Tasks,2
+Overdue Ratio (%),20.0
+Lead Time Sample Size,5
+Missing Completion Timestamps,0
+
+Task ID,Title,Status,Priority,Assignee ID,Created At,Completed At,Due Date,Lead Time (Days),Is Overdue
+demo-task-001,Implement JWT Authentication,DONE,HIGH,,2026-12-19T06:01:58.321547+00:00,2026-12-23T06:01:58.321547+00:00,2026-12-24,4.0,No
+demo-task-002,Build Project Dashboard,DONE,HIGH,,2026-12-21T06:01:58.321547+00:00,2026-12-26T06:01:58.321547+00:00,2026-12-27,5.0,No
+demo-task-003,Implement PostgreSQL Search,DONE,MEDIUM,,2026-12-23T06:01:58.321547+00:00,2026-12-28T06:01:58.321547+00:00,2026-12-29,5.0,No
+demo-task-006,Optimize Database Queries,IN_PROGRESS,HIGH,,2026-12-24T06:01:58.321547+00:00,,2026-12-29,N/A,Yes
+demo-task-004,Configure Background Workers,DONE,HIGH,,2026-12-25T06:01:58.321547+00:00,2026-12-29T06:01:58.321547+00:00,2026-12-30,4.0,No
+demo-task-005,Integrate Object Storage,DONE,MEDIUM,,2026-12-26T06:01:58.321547+00:00,2026-12-30T06:01:58.321547+00:00,2027-01-01,4.0,No
+demo-task-007,Build Notification Settings,IN_PROGRESS,MEDIUM,,2026-12-27T06:01:58.321547+00:00,,2027-01-03,N/A,No
+demo-task-008,Update API Documentation,TODO,LOW,,2026-12-28T06:01:58.321547+00:00,,2026-12-30,N/A,Yes
+demo-task-009,Implement Dashboard Analytics,TODO,MEDIUM,,2026-12-29T06:01:58.321547+00:00,,2027-01-05,N/A,No
+demo-task-010,Prepare Production Deployment,TODO,HIGH,,2026-12-30T06:01:58.321547+00:00,,2027-01-07,N/A,No

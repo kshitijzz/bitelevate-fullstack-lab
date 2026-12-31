@@ -9,3 +9,8 @@ from app.models.refresh_token import RefreshToken
 from app.models.project_member import ProjectMember, ProjectRole
 from app.models.audit_log import AuditLog
 from app.models.task_attachment import TaskAttachment
+from app.models.sprint_report import (
+    SprintReport,
+    ReportFormat,
+    ReportStatus,
+)

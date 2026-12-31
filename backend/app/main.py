@@ -14,7 +14,9 @@ from app.services.email_service import env_bool
 from app.api.v1.endpoints.attachments import (
     router as attachments_router,
 )
-
+from app.api.v1.endpoints.reports import (
+    router as reports_router,
+)
 from datetime import datetime, timezone
 from typing import List, Literal, Optional
 
@@ -148,12 +150,33 @@ app.include_router(websocket_router)
 # Task attachment router
 app.include_router(attachments_router)
 
+app.include_router(reports_router)
 
 # Secure authentication validation error handling
 @app.exception_handler(RequestValidationError)
 async def validation_exception_handler(request, exc):
     path = request.url.path.rstrip("/")
+    # Prevent sensitive report tokens from appearing
+    # in validation error responses.
+    if (
+        path.startswith("/api/v1/projects/")
+        and "/reports/" in path
+        and path.endswith("/download")
+    ):
+        errors = [
+            {
+                "loc": error["loc"],
+                "msg": "Invalid report download input",
+                "type": error["type"],
+            }
+            for error in exc.errors()
+        ]
 
+        return JSONResponse(
+            status_code=422,
+            content={"detail": errors},
+            headers={"Cache-Control": "private, no-store"},
+        )
     if path in (
         "/api/v1/auth/register",
         "/api/v1/auth/login",
