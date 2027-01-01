@@ -9,6 +9,8 @@ import {
   writeTaskFilters,
 } from '@/lib/taskFilters';
 
+import ExportModal from '@/components/ExportModal';
+
 import React, {
   Suspense,
   useCallback,
@@ -267,6 +269,17 @@ function DashboardContent() {
 
   const [selectedProjectId, setSelectedProjectId] =
     useState('');
+
+  // Sprint report export
+  const [exportProjectId, setExportProjectId] =
+    useState('');
+
+  const [isExportModalOpen, setIsExportModalOpen] =
+    useState(false);
+
+  const closeExportModal = useCallback(() => {
+    setIsExportModalOpen(false);
+  }, []);
 
   const [newTaskPriority, setNewTaskPriority] =
     useState<TaskPriority>('MEDIUM');
@@ -645,6 +658,28 @@ function DashboardContent() {
   const hasSelectedProject = writableProjects.some(
     (project) => project.id === selectedProjectId
   );
+
+  // Only administrators and project managers
+  // are allowed to generate sprint reports.
+  const exportableProjects = projects.filter(
+    (project) =>
+      (project.role === 'ADMIN' ||
+        project.role === 'PROJECT_MANAGER') &&
+      !deletingProjectIds.has(project.id)
+  );
+
+  const canExportSelectedProject =
+    exportableProjects.some(
+      (project) => project.id === exportProjectId
+    );
+
+
+  useEffect(() => {
+    if (!canExportSelectedProject) {
+      setIsExportModalOpen(false);
+      setExportProjectId('');
+    }
+  }, [canExportSelectedProject]);
 
   // Load options across all authorized projects, not just the
   // currently paginated tasks. Refresh after metadata-producing
@@ -1449,7 +1484,7 @@ function DashboardContent() {
     <div className="min-h-screen bg-slate-950 flex flex-col">
 
       {/* Dashboard header */}
-      <header className="h-16 border-b border-slate-800 bg-slate-900 px-6 flex items-center justify-between">
+      <header className="min-h-16 flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-slate-900 px-6 py-3">
 
         <div className="flex items-center gap-3">
 
@@ -1470,6 +1505,84 @@ function DashboardContent() {
           </span>
 
         </div>
+
+
+        {/* Sprint report export controls */}
+
+        {exportableProjects.length > 0 && (
+          <div className="flex flex-wrap items-center gap-3">
+
+            <select
+              aria-label="Select project to export"
+              value={exportProjectId}
+              disabled={isExportModalOpen}
+              onChange={(event) => {
+                setExportProjectId(event.target.value);
+              }}
+              className="
+                rounded-lg border border-slate-800
+                bg-slate-950 px-4 py-2
+                text-sm text-slate-100
+                focus:border-purple-500
+                focus:outline-none
+                disabled:opacity-50
+              "
+            >
+              <option value="" disabled>
+                Select project to export
+              </option>
+
+              {exportableProjects.map((project) => (
+                <option
+                  key={project.id}
+                  value={project.id}
+                >
+                  {project.name}
+                </option>
+              ))}
+            </select>
+
+            <button
+              type="button"
+              disabled={
+                !canExportSelectedProject ||
+                apiStatus !== true ||
+                isExportModalOpen
+              }
+              onClick={() => {
+                setIsExportModalOpen(true);
+              }}
+              className="
+                flex items-center justify-center gap-2
+                rounded-lg bg-purple-600 px-4 py-2
+                text-sm font-semibold text-white
+                transition hover:bg-purple-500
+                disabled:cursor-not-allowed
+                disabled:opacity-50
+              "
+            >
+              <svg
+                xmlns="http://www.w3.org/2000/svg"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                <polyline points="7 10 12 15 17 10" />
+                <line x1="12" x2="12" y1="15" y2="3" />
+              </svg>
+
+              Export Report
+            </button>
+
+          </div>
+        )}
 
       </header>
 
@@ -1953,6 +2066,16 @@ function DashboardContent() {
           onProjectCreated={fetchProjects}
         />
 
+      )}
+
+      {/* Sprint report export modal */}
+      {isExportModalOpen && canExportSelectedProject && (
+        <ExportModal
+          key={exportProjectId}
+          isOpen={isExportModalOpen}
+          projectId={exportProjectId}
+          onClose={closeExportModal}
+        />
       )}
 
       {/* Delete errors and undo notifications */}

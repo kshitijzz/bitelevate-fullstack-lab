@@ -63,6 +63,7 @@ def claim_pending_report(
         )
         .values(
             status=ReportStatus.PROCESSING,
+            progress_pct=10,
             error_message=None,
         )
         .execution_options(
@@ -78,6 +79,53 @@ def claim_pending_report(
 
     return claimed
 
+# ============================================================
+# Report progress tracking
+# ============================================================
+
+def update_report_progress(
+    db: Session,
+    report_id: str,
+    progress_pct: int,
+) -> None:
+    """
+    Update progress for an actively processing report.
+
+    Progress must increase monotonically and remain
+    below 100 until the report is fully completed.
+    """
+
+    if not 0 <= progress_pct < 100:
+        raise ValueError(
+            "Processing progress must be between 0 and 99"
+        )
+
+    statement = (
+        update(SprintReport)
+        .where(
+            SprintReport.id == report_id,
+            SprintReport.status == ReportStatus.PROCESSING,
+            SprintReport.progress_pct <= progress_pct,
+        )
+        .values(
+            progress_pct=progress_pct,
+        )
+        .execution_options(
+            synchronize_session=False
+        )
+    )
+
+    result = db.execute(statement)
+
+    if result.rowcount != 1:
+        db.rollback()
+
+        raise RuntimeError(
+            "Report is no longer processing "
+            "or progress would move backwards"
+        )
+
+    db.commit()
 
 # ============================================================
 # Report failure handling
@@ -254,6 +302,13 @@ def process_sprint_report(
         # End the read transaction before the network upload.
         db.rollback()
 
+        # Report generation completed.
+        update_report_progress(
+            db,
+            report_id,
+            50,
+        )
+
         # ----------------------------------------------------
         # Upload report to MinIO
         # ----------------------------------------------------
@@ -263,6 +318,12 @@ def process_sprint_report(
             report_id=report_id,
             report_format=report_format,
             report_data=report_data,
+        )
+        # Report uploaded successfully.
+        update_report_progress(
+            db,
+            report_id,
+            85,
         )
 
         # ----------------------------------------------------
@@ -281,6 +342,7 @@ def process_sprint_report(
                 object_key=stored.object_key,
                 size_bytes=stored.size_bytes,
                 status=ReportStatus.COMPLETED,
+                progress_pct=100,
                 completed_at=datetime.now(
                     timezone.utc
                 ),

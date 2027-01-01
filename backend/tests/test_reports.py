@@ -846,3 +846,185 @@ def test_missing_report_processing(report_db):
 
     assert result["status"] == "NOT_FOUND"
     assert result["skipped"] is True
+
+
+# ============================================================
+# Report progress tracking tests
+# ============================================================
+
+def test_report_progress_transitions(
+    report_db,
+    report_project,
+):
+
+    from app.services.report_service import (
+        claim_pending_report,
+        update_report_progress,
+    )
+
+    report = SprintReport(
+        project_id=report_project.id,
+        format=ReportFormat.CSV,
+        status=ReportStatus.PENDING,
+    )
+
+    report_db.add(report)
+    report_db.commit()
+
+    report_id = report.id
+
+    assert report.progress_pct == 0
+
+    assert claim_pending_report(
+        report_db,
+        report_id,
+    )
+
+    report_db.refresh(report)
+
+    assert report.status == ReportStatus.PROCESSING
+    assert report.progress_pct == 10
+
+    update_report_progress(
+        report_db,
+        report_id,
+        50,
+    )
+
+    report_db.refresh(report)
+
+    assert report.progress_pct == 50
+
+    update_report_progress(
+        report_db,
+        report_id,
+        85,
+    )
+
+    report_db.refresh(report)
+
+    assert report.progress_pct == 85
+
+
+def test_report_progress_cannot_move_backwards(
+    report_db,
+    report_project,
+):
+
+    from app.services.report_service import (
+        update_report_progress,
+    )
+
+    report = SprintReport(
+        project_id=report_project.id,
+        format=ReportFormat.CSV,
+        status=ReportStatus.PROCESSING,
+        progress_pct=50,
+    )
+
+    report_db.add(report)
+    report_db.commit()
+
+    report_id = report.id
+
+    with pytest.raises(RuntimeError):
+
+        update_report_progress(
+            report_db,
+            report_id,
+            10,
+        )
+
+    report_db.refresh(report)
+
+    assert report.progress_pct == 50
+
+
+@pytest.mark.parametrize(
+    "progress",
+    [-1, 100, 101],
+)
+def test_invalid_processing_progress_rejected(
+    report_db,
+    progress,
+):
+
+    from app.services.report_service import (
+        update_report_progress,
+    )
+
+    with pytest.raises(ValueError):
+
+        update_report_progress(
+            report_db,
+            "unused-report-id",
+            progress,
+        )
+
+
+def test_failed_report_preserves_progress(
+    report_db,
+    report_project,
+):
+
+    from app.services.report_service import (
+        mark_report_failed,
+    )
+
+    report = SprintReport(
+        project_id=report_project.id,
+        format=ReportFormat.CSV,
+        status=ReportStatus.PROCESSING,
+        progress_pct=50,
+    )
+
+    report_db.add(report)
+    report_db.commit()
+
+    report_id = report.id
+
+    mark_report_failed(
+        report_db,
+        report_id,
+        "Test report failure",
+    )
+
+    report_db.refresh(report)
+
+    assert report.status == ReportStatus.FAILED
+    assert report.progress_pct == 50
+
+
+def test_completed_report_progress_is_immutable(
+    report_db,
+    report_project,
+):
+
+    from app.services.report_service import (
+        update_report_progress,
+    )
+
+    report = SprintReport(
+        project_id=report_project.id,
+        format=ReportFormat.CSV,
+        status=ReportStatus.COMPLETED,
+        progress_pct=100,
+    )
+
+    report_db.add(report)
+    report_db.commit()
+
+    report_id = report.id
+
+    with pytest.raises(RuntimeError):
+
+        update_report_progress(
+            report_db,
+            report_id,
+            85,
+        )
+
+    report_db.refresh(report)
+
+    assert report.status == ReportStatus.COMPLETED
+    assert report.progress_pct == 100

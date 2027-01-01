@@ -23,6 +23,11 @@ class SprintReportResponse(BaseModel):
     format: ReportFormat
     status: ReportStatus
 
+    progress_pct: int = Field(
+        ge=0,
+        le=100,
+    )
+
     filename: str | None = None
     size_bytes: int | None = None
 
@@ -60,3 +65,12 @@ class ReportDownloadResponse(BaseModel):
     url: str
     filename: str
     expires_in: int
+
+class JobStatusResponse(BaseModel):
+
+    status: ReportStatus
+
+    progress_pct: int = Field(
+        ge=0,
+        le=100,
+    )

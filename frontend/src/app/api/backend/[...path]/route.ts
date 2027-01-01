@@ -75,24 +75,36 @@ async function handler(
     'subtasks',
   ];
 
-  if (!isPublic && !allowedRoots.includes(path[0])) {
-    return NextResponse.json(
-      { detail: 'Not found' },
-      { status: 404 }
-    );
-  }
+  // Allow authenticated job status polling only.
+  const isJobStatusRequest =
+      request.method === 'GET' &&
+      path.length === 3 &&
+      path[0] === 'jobs' &&
+      Boolean(path[1]) &&
+      path[2] === 'status';
 
-  // Reject cross-origin state-changing browser requests.
-  if (!['GET', 'HEAD'].includes(request.method)) {
-    const origin = request.headers.get('origin');
-
-    if (origin !== request.nextUrl.origin) {
+    if (
+      !isPublic &&
+      !allowedRoots.includes(path[0]) &&
+      !isJobStatusRequest
+    ) {
       return NextResponse.json(
-        { detail: 'Invalid request origin' },
-        { status: 403 }
+        { detail: 'Not found' },
+        { status: 404 }
       );
     }
-  }
+
+    // Reject cross-origin state-changing browser requests.
+    if (!['GET', 'HEAD'].includes(request.method)) {
+      const origin = request.headers.get('origin');
+
+      if (origin !== request.nextUrl.origin) {
+        return NextResponse.json(
+          { detail: 'Invalid request origin' },
+          { status: 403 }
+        );
+      }
+    }
 
   const accessToken =
     request.cookies.get(ACCESS_COOKIE)?.value;

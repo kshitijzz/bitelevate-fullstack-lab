@@ -10,6 +10,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    CheckConstraint,
     Enum as SQLEnum,
 )
 from sqlalchemy.orm import relationship
@@ -70,6 +71,13 @@ class SprintReport(Base):
             name="sprint_report_status",
         ),
         default=ReportStatus.PENDING,
+        nullable=False,
+    )
+
+    progress_pct = Column(
+        Integer,
+        default=0,
+        server_default="0",
         nullable=False,
     )
 
@@ -139,5 +147,9 @@ class SprintReport(Base):
         Index(
             "ix_sprint_reports_status",
             "status",
+        ),
+        CheckConstraint(
+            "progress_pct >= 0 AND progress_pct <= 100",
+            name="ck_sprint_reports_progress_pct",
         ),
     )

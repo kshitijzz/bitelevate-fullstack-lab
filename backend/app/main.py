@@ -17,6 +17,10 @@ from app.api.v1.endpoints.attachments import (
 from app.api.v1.endpoints.reports import (
     router as reports_router,
 )
+from app.api.v1.endpoints.jobs import (
+    router as jobs_router,
+)
+
 from datetime import datetime, timezone
 from typing import List, Literal, Optional
 
@@ -151,6 +155,8 @@ app.include_router(websocket_router)
 app.include_router(attachments_router)
 
 app.include_router(reports_router)
+
+app.include_router(jobs_router)
 
 # Secure authentication validation error handling
 @app.exception_handler(RequestValidationError)
