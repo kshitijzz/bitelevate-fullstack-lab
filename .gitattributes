@@ -1,0 +1,2 @@
+# Treat PDF files as binary to prevent line-ending conversion
+*.pdf binary
